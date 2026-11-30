@@ -1,0 +1,921 @@
+// MMG Drive — law-firm document management system
+// Client > Matter > Document hierarchy, with an audit trail of every action.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id               String            @id @default(cuid())
+  name             String
+  email            String            @unique
+  role             Int
+  isClient         Boolean           @default(false)
+  createdAt        DateTime          @default(now())
+  // Version 6: scrypt hash of the account password. Null = a Google-only
+  // account that has never set a password. Never leaves the server.
+  passwordHash     String?
+  // Version 6.2: Google's stable subject id, stamped on first Google sign-in
+  // (or on the first password sign-in that follows one). Unique per account.
+  googleId         String?           @unique
+  // Explicit per-resource shares handed out by managers/owners. A GUEST sees
+  // ONLY the resources listed here — that is the whole Guest access model.
+  grants           ResourceGrant[]   @relation("UserGrants")
+  // Version 6.40 — MATTER ACCESS. A matter has one responsible advocate and
+  // records who opened it. Managers, Owners and Admin still see all matters;
+  // below that floor these two fields decide the user's own matters.
+  responsibleMatters Matter[]        @relation("MatterResponsibleUser")
+  createdMatters     Matter[]        @relation("MatterCreatedBy")
+  // Version 6.22 — this user's client-folder footprints (billing recents).
+  clientVisits     ClientVisit[]     @relation("UserClientVisits")
+  // Version 4: deletion requests that target this account; Version 5:
+  // notifications addressed to this account.
+  deletionRequests DeletionRequest[] @relation("DeletionTarget")
+  notifications    Notification[]    @relation("UserNotifications")
+
+  // Next build round — department, diary assignment and oversight work.
+  departmentId           String?
+  department             Department?     @relation("UserDepartment", fields: [departmentId], references: [id], onDelete: SetNull)
+  assignedCalendarEvents CalendarEvent[] @relation("AssignedCalendarEvents")
+
+  // An outside brief invitation creates a passwordless guest first. This token
+  // lets that guest claim the account and land on the Create account screen.
+  inviteTokens InviteToken[] @relation("UserInviteTokens")
+}
+
+model Department {
+  id             String          @id @default(cuid())
+  name           String          @unique
+  createdAt      DateTime        @default(now())
+  users          User[]          @relation("UserDepartment")
+  calendarEvents CalendarEvent[] @relation("CalendarEventDepartment")
+  billingRules   BillingRule[]
+  draftCharges   DraftCharge[]
+}
+
+model Client {
+  id             String          @id @default(cuid())
+  name           String
+  industry       String?
+  matters        Matter[]
+  calendarEvents CalendarEvent[] @relation("ClientCalendarEvents")
+
+  // Version 6.19 — BILLING. The per-hour charge the firm bills THIS client,
+  // in KES. Null = no rate agreed yet, so logged hours carry no fee value
+  // until a manager sets one. Managers and owners only (canSeeBilling).
+  hourlyRate  Float?
+  timeEntries TimeEntry[]
+  expenses    ClientExpense[]
+  // Version 6.22 — who has stood inside this client's folder, when last.
+  visits      ClientVisit[]   @relation("ClientVisits")
+
+  // Version 6.18 — the client card itself can go to the Recycle Bin now.
+  // Before this change, recycling a parent (client) folder stamped only the
+  // folders and documents beneath it, so the card stayed on the wall showing
+  // "0 subfolders · 0 documents" forever. Stamping the Client row in the
+  // same batch means the card leaves the wall WITH its contents, comes back
+  // WITH them on restore, and is hard-deleted WITH them on purge.
+  deletedAt DateTime?
+  deletedBy String?
+  batchId   String?
+  legalHold Boolean   @default(false)
+
+  grants       ResourceGrant[] @relation("ClientGrants")
+  draftCharges DraftCharge[]
+
+  @@index([batchId])
+}
+
+// Version 6.19 — BILLING: hours a staff member worked for a client on ONE
+// day. rateAtEntry snapshots the client's hourly rate at logging time, so
+// raising the rate next month never rewrites the fees already earned — the
+// entry keeps the price of the day it was worked. loggedBy is a name
+// snapshot (the audit story survives the account leaving the firm), and
+// loggedById lets the server offer "delete my own entry" to staff.
+// Deleting the client cascades: billing rows ride the Recycle Bin lifecycle
+// (hidden with the binned card, hard-deleted when the batch purges).
+model TimeEntry {
+  id          String   @id @default(cuid())
+  clientId    String
+  client      Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  // All-day worked day, stored noon-UTC like CalendarEvent: Nairobi is UTC+3,
+  // so 12:00 UTC is always 15:00 the SAME Nairobi day — the date never shifts.
+  date        DateTime
+  hours       Float
+  description String?
+  rateAtEntry Float?
+  loggedById  String?
+  loggedBy    String
+  createdAt   DateTime @default(now())
+
+  @@index([clientId])
+  @@index([date])
+}
+
+// Version 6.19 — BILLING: a disbursement charged through to the client —
+// court filings, land registry fees, administrative costs, travel. type is
+// one of the preset buckets the Add-cost form offers; description carries the
+// specifics ("Mombasa ELC filing fee"). Same Recycle Bin lifecycle as
+// TimeEntry: the client's card owns them, cascade on purge.
+model ClientExpense {
+  id          String   @id @default(cuid())
+  clientId    String
+  client      Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  type        String // COURT_FILING | LAND_REGISTRY | ADMINISTRATIVE | TRAVEL | OTHER
+  description String?
+  amount      Float
+  date        DateTime
+  addedById   String?
+  addedBy     String
+  createdAt   DateTime @default(now())
+
+  @@index([clientId])
+  @@index([date])
+}
+
+model Matter {
+  id        String          @id @default(cuid())
+  name      String
+  reference String
+  clientId  String
+  client    Client          @relation(fields: [clientId], references: [id])
+  documents Document[]
+  folders   Folder[]
+  // Version 6.32 — lawyer-accepted facts extracted from this matter's documents.
+  facts     MatterFact[]
+  grants    ResourceGrant[] @relation("MatterGrants")
+
+  // Version 6.40 — matter-level access and the ARO fee estimator.
+  responsibleUserId String?
+  responsibleUser   User?   @relation("MatterResponsibleUser", fields: [responsibleUserId], references: [id], onDelete: SetNull)
+  createdById       String?
+  createdBy         User?   @relation("MatterCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  feeProfile   MatterFeeProfile?
+  costLines    MatterCostLine[]
+  draftCharges DraftCharge[]
+
+  // Version 6.41 — legal hold is a compliance flag, not a seventh role.
+  legalHold Boolean @default(false)
+
+  @@index([responsibleUserId])
+  @@index([createdById])
+}
+
+// Folders live INSIDE a matter and can nest: a folder whose parentId points at
+// another folder in the same matter becomes its subfolder. parentId == null
+// means "top level of the matter". This self-reference is what builds the tree.
+model Folder {
+  id             String          @id @default(cuid())
+  name           String
+  matterId       String
+  matter         Matter          @relation(fields: [matterId], references: [id])
+  parentId       String?
+  parent         Folder?         @relation("FolderToFolder", fields: [parentId], references: [id])
+  children       Folder[]        @relation("FolderToFolder")
+  documents      Document[]
+  grants         ResourceGrant[] @relation("FolderGrants")
+  calendarEvents CalendarEvent[] @relation("FolderCalendarEvents")
+  // Version 6.40 — a whole folder can be linked to a diary date as one live
+  // work-material item. Documents added to the folder later stay included.
+  workMaterials  WorkMaterial[]  @relation("WorkMaterialFolder")
+  createdAt      DateTime        @default(now())
+
+  // Version 6.16 — the RECYCLE BIN. A deleted folder is not destroyed: it is
+  // stamped (deletedAt + who + which batch) and hidden from every list until
+  // an owner/manager restores it or 30 days pass and the purge removes it
+  // for good. The batch id ties a folder to the one delete action that
+  // recycled it — a folder tree comes back as one piece or not at all.
+  deletedAt DateTime?
+  deletedBy String?
+  batchId   String?
+  legalHold Boolean   @default(false)
+
+  // Version 6.13 (production review) — the hot lookups get indexes: every
+  // guest access check walks parentId chains, and every bootstrap pulls
+  // folders by matter.
+  @@index([matterId])
+  @@index([parentId])
+  @@index([batchId])
+}
+
+model Document {
+  id               String          @id @default(cuid())
+  title            String
+  content          String
+  isConfidential   Boolean         @default(false)
+  // Version 6.17 — WHO marked it confidential. While the flag is on, the
+  // document is visible to exactly two parties: this user and an ADMIN.
+  // Everyone else — managers and owners included — is blind to it, and every
+  // direct share is suspended until it is unmarked. Null on a non-confidential
+  // document; backfilled to the seed owner for pre-6.17 confidential docs.
+  confidentialById String?
+  // Version 6.28 — a confidential document reaches an AI provider ONLY after
+  // the person who marked it expressly opts in. The opt-in dies whenever the
+  // mark is re-applied, unmarked, or transferred to another marker.
+  aiOptInById      String?
+  aiOptInAt        DateTime?
+  templateKey      String?
+  matterId         String
+  matter           Matter          @relation(fields: [matterId], references: [id])
+  // Which folder inside the matter holds this document. Null = matter root.
+  folderId         String?
+  folder           Folder?         @relation(fields: [folderId], references: [id])
+  grants           ResourceGrant[] @relation("DocumentGrants")
+  calendarEvents   CalendarEvent[] @relation("DocumentCalendarEvents")
+  facts            MatterFact[]    @relation("DocumentMatterFacts")
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  // Version 6.5 — an UPLOADED file (client intake form). All four are null
+  // for a document written in the editor. fileData holds the raw bytes as
+  // base64 (SQLite-friendly); fileSize is in bytes; fileType is the MIME type
+  // the browser reported. A file document is read-only in the editor: the
+  // editor view shows a download card instead of the text surface.
+  fileName         String?
+  fileType         String?
+  fileSize         Int?
+  fileData         String?
+
+  // Version 6.16 — the RECYCLE BIN stamps (see Folder). A recycled document
+  // keeps its shares and its calendar dates while it waits; a PURGE removes
+  // both for good (the schema cascades do that work).
+  deletedAt     DateTime?
+  deletedBy     String?
+  batchId       String?
+  legalHold     Boolean        @default(false)
+  workMaterials WorkMaterial[]
+
+  // Version 6.13 — documents are always fetched inside their matter, and the
+  // share checks resolve a document's folder on every below-manager read.
+  @@index([matterId])
+  @@index([folderId])
+  @@index([batchId])
+  // Version 6.17 — the orphan transfer (marker account deleted) walks this.
+  @@index([confidentialById])
+  // Version 6.28 — the marker's AI opt-in is checked on every AI request.
+  @@index([aiOptInById])
+}
+
+// A per-resource share for Guest accounts. Exactly ONE of folderId /
+// documentId is set (the server enforces the either-or rule on creation).
+// Semantics, in plain words:
+//   - a DOCUMENT grant opens that one document;
+//   - a FOLDER grant opens that folder AND everything filed inside it
+//     (all subfolders, all normal documents) — confidential documents are
+//     the exception: they always need their own direct grant;
+//   - the ancestors of a granted folder become "containers" so the sidebar
+//     can render the path down to what was shared.
+// Deleting the shared resource (or the user) deletes the grant with it —
+// Cascade — so a share can never outlive the thing it points at.
+model ResourceGrant {
+  id              String         @id @default(cuid())
+  userId          String
+  user            User           @relation("UserGrants", fields: [userId], references: [id], onDelete: Cascade)
+  folderId        String?
+  folder          Folder?        @relation("FolderGrants", fields: [folderId], references: [id], onDelete: Cascade)
+  documentId      String?
+  document        Document?      @relation("DocumentGrants", fields: [documentId], references: [id], onDelete: Cascade)
+  // Next build round — outside-brief invitations can point at a calendar
+  // event, a client folder or a matter as well as the older folder/document.
+  calendarEventId String?
+  calendarEvent   CalendarEvent? @relation("CalendarEventGrants", fields: [calendarEventId], references: [id], onDelete: Cascade)
+  clientId        String?
+  client          Client?        @relation("ClientGrants", fields: [clientId], references: [id], onDelete: Cascade)
+  matterId        String?
+  matter          Matter?        @relation("MatterGrants", fields: [matterId], references: [id], onDelete: Cascade)
+  permission      String         @default("VIEW") // VIEW | COMMENT | ADD_MATERIAL
+  expiresAt       DateTime?
+  invitedBy       String?
+  // Name of the manager/owner who authorized the share — kept on the row so
+  // the audit story survives even if that manager later leaves the firm.
+  grantedBy       String
+  createdAt       DateTime       @default(now())
+  inviteTokens    InviteToken[]  @relation("GrantInviteTokens")
+
+  // Version 6.13 — the per-user grant list is read on EVERY bootstrap and
+  // every document-open check below manager; folder/document lookups back
+  // the share-reach walk.
+  @@index([userId])
+  @@index([folderId])
+  @@index([documentId])
+  @@index([calendarEventId])
+  @@index([clientId])
+  @@index([matterId])
+}
+
+// A one-use, expiring claim link for an outside brief guest. The raw token is
+// only in the invitation link; the database keeps a SHA-256 hash. Accepting it
+// sets the password on the guest account that the grant already belongs to —
+// it never creates a second account and never widens access.
+model InviteToken {
+  id            String        @id @default(cuid())
+  tokenHash     String        @unique
+  userId        String
+  user          User          @relation("UserInviteTokens", fields: [userId], references: [id], onDelete: Cascade)
+  grantId       String
+  grant         ResourceGrant @relation("GrantInviteTokens", fields: [grantId], references: [id], onDelete: Cascade)
+  email         String
+  resourceType  String
+  resourceId    String
+  resourceLabel String
+  permission    String
+  invitedBy     String
+  message       String?
+  expiresAt     DateTime
+  acceptedAt    DateTime?
+  createdAt     DateTime      @default(now())
+
+  @@index([userId])
+  @@index([grantId])
+  @@index([expiresAt])
+}
+
+model AuditEntry {
+  id          String   @id @default(cuid())
+  actorName   String
+  actorRole   Int
+  action      String
+  targetTitle String
+  detail      String?
+  createdAt   DateTime @default(now())
+
+  // Version 6.13 — every feed and the bootstrap read newest-first.
+  @@index([createdAt])
+}
+
+// Version 4 — the manager deletion approval flow. A MANAGER cannot delete a
+// colleague's account outright: DELETE /api/users/[id] records a PENDING
+// request (HTTP 202) and an owner says yes or no. The request snapshots the
+// target's NAME so the audit story survives the account itself being deleted.
+model DeletionRequest {
+  id          String    @id @default(cuid())
+  targetId    String
+  target      User      @relation("DeletionTarget", fields: [targetId], references: [id], onDelete: Cascade)
+  targetName  String
+  requestedBy String
+  status      String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  resolvedBy  String?
+  createdAt   DateTime  @default(now())
+  resolvedAt  DateTime?
+}
+
+// Version 6.5 — the DIARY. A date with a label attached to exactly ONE
+// source — a client folder, a folder, or a document — and every attached date
+// streams into the firm calendar. Information flows FROM the files INTO the
+// calendar, never back: the calendar page only reads. Exactly one of
+// clientId / folderId / documentId is set (the server enforces the rule).
+// Deleting the source deletes its dates with it — Cascade.
+model CalendarEvent {
+  id         String    @id @default(cuid())
+  title      String
+  // All-day date. Kept at 12:00 UTC so the Nairobi day never shifts. Timed
+  // events also carry startTime as a Nairobi wall-clock string ("09:00").
+  date       DateTime
+  notes      String?
+  clientId   String?
+  client     Client?   @relation("ClientCalendarEvents", fields: [clientId], references: [id], onDelete: Cascade)
+  folderId   String?
+  folder     Folder?   @relation("FolderCalendarEvents", fields: [folderId], references: [id], onDelete: Cascade)
+  documentId String?
+  document   Document? @relation("DocumentCalendarEvents", fields: [documentId], references: [id], onDelete: Cascade)
+  createdBy  String
+  createdAt  DateTime  @default(now())
+
+  // Next build round — actual events and their internal prep dates.
+  kind          String          @default("ACTUAL") // ACTUAL | PREP
+  // Version 6.41 — a plain event type drives billing defaults and the
+  // advisory "usual material" hint. It is never a permission gate.
+  eventType     String          @default("OTHER") // COURT_HEARING | MENTION | FILING | REGISTRY_VISIT | CLIENT_MEETING | OTHER
+  allDay        Boolean         @default(true)
+  startTime     String? // "HH:mm" in Nairobi time; null for all-day dates
+  status        String          @default("SCHEDULED") // SCHEDULED | COMPLETED | MISSED
+  // How many working days before the actual event an automatic prep date was
+  // created. Null means the prep date was entered by hand. This lives here,
+  // not in notes, so Notes stays human-readable and stays human-owned.
+  prepLeadDays  Int?
+
+  // A deleted diary date waits in the deleting user's Recycle Bin until an
+  // Owner or Admin reviews it. The names are snapshots for the audit story;
+  // deletedById is the stable link to the user who must stop seeing the row
+  // once the review is decided.
+  deletedAt    DateTime?
+  deletedBy    String?
+  deletedById  String?
+  batchId      String?
+  legalHold    Boolean         @default(false)
+  assignedToId  String?
+  assignedTo    User?           @relation("AssignedCalendarEvents", fields: [assignedToId], references: [id], onDelete: SetNull)
+  departmentId  String?
+  department    Department?     @relation("CalendarEventDepartment", fields: [departmentId], references: [id], onDelete: SetNull)
+  parentEventId String?
+  parentEvent   CalendarEvent?  @relation("CalendarPrepLink", fields: [parentEventId], references: [id], onDelete: SetNull)
+  prepEvents    CalendarEvent[] @relation("CalendarPrepLink")
+
+  // Virtual court hearing directory. A curated link is copied into meetingUrl
+  // unless the user edits it for this event.
+  courtId          String?
+  court            Court?            @relation(fields: [courtId], references: [id], onDelete: SetNull)
+  hearingLinkId    String?
+  hearingLink      CourtHearingLink? @relation("CalendarHearingLink", fields: [hearingLinkId], references: [id], onDelete: SetNull)
+  meetingUrl       String?
+  meetingUrlEdited Boolean           @default(false)
+
+  // Work material — never called "proof" in the interface.
+  requiresWorkMaterial Boolean            @default(false)
+  workMaterialStatus   String             @default("NONE") // NONE | ADDED | NOT_NEEDED | CHECKED
+  notNeededReason      String?
+  notNeededBy          String?
+  notNeededAt          DateTime?
+  verifiedBy           String?
+  verifiedAt           DateTime?
+  physicalFileRef      String?
+  reconciled           Boolean?
+  reconciledBy         String?
+  reconciledAt         DateTime?
+  mismatchNote         String?
+  workMaterials        WorkMaterial[]
+  draftCharges         DraftCharge[]
+  costLines            MatterCostLine[]
+  reminders            CalendarReminder[]
+  grants               ResourceGrant[]    @relation("CalendarEventGrants")
+
+  // Version 6.13 — the calendar reads oldest-first (take 500).
+  @@index([date])
+  @@index([kind])
+  @@index([eventType])
+  @@index([status])
+  @@index([assignedToId])
+  @@index([parentEventId])
+  @@index([batchId])
+  @@index([deletedAt])
+  @@index([deletedById, deletedAt])
+}
+
+model Court {
+  id        String             @id @default(cuid())
+  name      String             @unique
+  location  String?
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+  links     CourtHearingLink[]
+  events    CalendarEvent[]
+}
+
+model CourtHearingLink {
+  id            String          @id @default(cuid())
+  courtId       String
+  court         Court           @relation(fields: [courtId], references: [id], onDelete: Cascade)
+  officialName  String // magistrate or judge
+  platform      String? // Zoom | Google Meet | Other
+  url           String
+  lastCheckedAt DateTime?
+  // Version 6.41 — who pressed "Link checked today", kept as a name snapshot
+  // so the audit story survives the account leaving the firm.
+  lastCheckedBy String?
+  updatedBy     String
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  events        CalendarEvent[] @relation("CalendarHearingLink")
+
+  @@unique([courtId, officialName])
+  @@index([courtId])
+}
+
+model WorkMaterial {
+  id              String        @id @default(cuid())
+  calendarEventId String
+  calendarEvent   CalendarEvent @relation(fields: [calendarEventId], references: [id], onDelete: Cascade)
+
+  // Version 6.40 — exactly one target is set. A document is a fixed item; a
+  // folder is a LIVE link, so documents filed there later stay included.
+  documentId String?
+  document   Document? @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  folderId String?
+  folder   Folder?  @relation("WorkMaterialFolder", fields: [folderId], references: [id], onDelete: Cascade)
+
+  addedBy    String
+  addedById  String?
+  addedAt    DateTime @default(now())
+  note       String?
+  verifiedBy String?
+  verifiedAt DateTime?
+
+  @@unique([calendarEventId, documentId])
+  @@unique([calendarEventId, folderId])
+  @@index([calendarEventId])
+  @@index([folderId])
+}
+
+// Version 6.41 — billing defaults are versioned reference data, like the ARO
+// rule sets. The old flat BillingRule rows stay readable for history, but new
+// drafts read only the active set. Nothing here posts a charge: it only feeds
+// the draft proposal that a Manager, Owner or Admin still has to approve.
+model BillingRuleSet {
+  id            String        @id @default(cuid())
+  name          String
+  version       String
+  source        String?
+  effectiveFrom DateTime?
+  active        Boolean       @default(false)
+  approvedBy    String
+  approvedAt    DateTime      @default(now())
+  lastCheckedAt DateTime?
+  notes         String?
+  createdAt     DateTime      @default(now())
+  rules         BillingRule[]
+
+  @@index([active])
+}
+
+model BillingRule {
+  id            String          @id @default(cuid())
+  ruleSetId     String?
+  ruleSet       BillingRuleSet? @relation(fields: [ruleSetId], references: [id], onDelete: Cascade)
+  departmentId  String?
+  department    Department?     @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  eventType     String
+  expenseType   String // COURT_FILING | LAND_REGISTRY | ADMINISTRATIVE | TRAVEL | OTHER
+  feeCode       String?
+  defaultAmount Float
+  source        String?
+  citation      String?
+  effectiveFrom DateTime?
+  approvedBy    String?
+  approvedAt    DateTime?
+  lastCheckedAt DateTime?
+  active        Boolean         @default(true)
+  createdAt     DateTime        @default(now())
+
+  @@unique([ruleSetId, departmentId, eventType])
+  @@index([ruleSetId])
+}
+
+model DraftCharge {
+  id              String         @id @default(cuid())
+  calendarEventId String?
+  calendarEvent   CalendarEvent? @relation(fields: [calendarEventId], references: [id], onDelete: SetNull)
+  // Version 6.40 — calculator drafts stay attached to the matter and to the
+  // exact cost line they came from, so approval can mirror the decision back.
+  matterId        String?
+  matter          Matter?        @relation(fields: [matterId], references: [id], onDelete: SetNull)
+  costLineId      String?        @unique
+  costLine        MatterCostLine? @relation(fields: [costLineId], references: [id], onDelete: SetNull)
+  clientId        String
+  client          Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  departmentId    String?
+  department      Department?    @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  expenseType     String
+  amount          Float
+  receiptAmount   Float?
+  source          String         @default("CALENDAR") // CALENDAR | MANUAL
+  status          String         @default("PENDING") // PENDING | APPROVED | REJECTED
+  note            String?
+  createdBy       String
+  createdById     String?
+  createdAt       DateTime       @default(now())
+  resolvedBy      String?
+  resolvedAt      DateTime?
+  postedExpenseId String?
+  postedAt        DateTime?
+
+  @@index([status])
+  @@index([clientId])
+  @@index([matterId])
+}
+
+// Version 6.40 — the MGG matter fee estimator. This is OUR rule framework,
+// not a copy of any external calculator. Rule sets are versioned and carry
+// their source and verification state so no figure can silently claim to be
+// current law. The first High Court instruction band is cited from the LSK
+// copy of L.N. 35/2014; the other rules stay at zero until verified.
+model AroRuleSet {
+  id            String      @id @default(cuid())
+  name          String
+  version       String
+  source        String?
+  effectiveFrom DateTime?
+  verified      Boolean     @default(false)
+  active        Boolean     @default(true)
+  approvedBy    String?
+  approvedAt    DateTime?
+  lastCheckedAt DateTime?
+  notes         String?
+  createdAt     DateTime    @default(now())
+  rules         AroRule[]
+  feeProfiles   MatterFeeProfile[]
+
+  @@index([active])
+}
+
+// One billable rule. Bands are inclusive at both ends: valueFrom <= value <=
+// valueTo, with a null valueTo meaning "and above". ratePercent is a straight
+// percentage of the measuring value; multiplier is applied after the band
+// calculation (for example 0.65 for the 65% scale). fixedAmount is the band's
+// base fee and minAmount / maxAmount clamp the final result.
+model AroRule {
+  id              String          @id @default(cuid())
+  ruleSetId       String
+  ruleSet         AroRuleSet      @relation(fields: [ruleSetId], references: [id], onDelete: Cascade)
+  code            String
+  schedule        String?
+  paragraph       String?
+  label           String
+  category        String // INSTRUCTION | GETTING_UP | ATTENDANCE | MENTION | DRAWING | FILING | DISBURSEMENT | VAT | OTHER
+  transactionType String? // LAND_SALE | MORTGAGE | LEASE | COMPANY | HIGH_COURT | SUBORDINATE | DEBT | AUCTION | GENERAL
+  courtLevel      String? // HIGH_COURT | SUBORDINATE | REGISTRY | OTHER
+  side            String? // PLAINTIFF | DEFENDANT | VENDOR | PURCHASER | GRANTOR | GRANTEE | ANY
+  appliesWhen     String          @default("ANY") // ANY | DEFENDED | UNDEFENDED
+  basis           String          @default("FIXED") // VALUE | VALUE_EXCESS | RENT | RENT_EXCESS | DEBT | DEBT_EXCESS | SECURITY | SECURITY_EXCESS | QUANTITY | FIXED | PROFESSIONAL_SUBTOTAL
+  valueFrom       Float?
+  valueTo         Float?
+  fixedAmount     Float           @default(0)
+  ratePercent     Float?
+  minAmount       Float?
+  maxAmount       Float?
+  multiplier      Float           @default(1)
+  unit            String          @default("ITEM")
+  active          Boolean         @default(true)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  costLines       MatterCostLine[]
+
+  @@unique([ruleSetId, code])
+  @@index([ruleSetId, category])
+}
+
+// Opening facts for one matter. These drive the first estimate and remain
+// editable. assumptions is a JSON string so no dedicated table is needed.
+model MatterFeeProfile {
+  id                  String            @id @default(cuid())
+  matterId            String            @unique
+  matter              Matter            @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  ruleSetId           String?
+  ruleSet             AroRuleSet?       @relation(fields: [ruleSetId], references: [id], onDelete: SetNull)
+  schedule            String?
+  transactionType     String?
+  courtLevel          String?
+  courtName           String?
+  side                String?
+  basis               String?
+  subjectValue        Float?
+  annualRent          Float?
+  debtAmount          Float?
+  securedAmount       Float?
+  termYears           Float?
+  defended            Boolean           @default(true)
+  vatApplicable       Boolean           @default(false)
+  agreedFee           Float?
+  expectedAttendances Int               @default(0)
+  expectedMentions    Int               @default(0)
+  expectedHearings    Int               @default(0)
+  assumptions         String?
+  notes               String?
+  createdBy           String
+  createdById         String?
+  updatedBy           String?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  costLines           MatterCostLine[]
+
+  @@index([ruleSetId])
+}
+
+// One line in the running matter cost. calculatedAmount is what the rule
+// engine produced; amount is what a human says the line is worth. Both stay
+// visible so an adjustment can never erase the rule figure.
+model MatterCostLine {
+  id               String            @id @default(cuid())
+  matterId         String
+  matter           Matter            @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  profileId        String?
+  profile          MatterFeeProfile? @relation(fields: [profileId], references: [id], onDelete: SetNull)
+  calendarEventId  String?
+  calendarEvent    CalendarEvent?    @relation(fields: [calendarEventId], references: [id], onDelete: SetNull)
+  ruleId           String?
+  rule             AroRule?          @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  draftCharge      DraftCharge?
+  source           String            @default("RULE") // RULE | MANUAL | CALENDAR
+  kind             String            @default("OTHER")
+  label            String
+  citation         String?
+  quantity         Float             @default(1)
+  unitAmount       Float             @default(0)
+  calculatedAmount Float             @default(0)
+  amount           Float             @default(0)
+  humanAdjusted    Boolean           @default(false)
+  adjustedBy       String?
+  adjustedById     String?
+  adjustedAt       DateTime?
+  adjustmentReason String?
+  date             DateTime?
+  status           String            @default("PROVISIONAL") // PROVISIONAL | PENDING | APPROVED | REJECTED
+  expenseType      String            @default("OTHER")
+  notes            String?
+  createdBy        String
+  createdById      String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  @@index([matterId])
+  @@index([profileId])
+  @@index([calendarEventId])
+  @@index([status])
+}
+
+model CalendarReminder {
+  id              String        @id @default(cuid())
+  calendarEventId String
+  calendarEvent   CalendarEvent @relation(fields: [calendarEventId], references: [id], onDelete: Cascade)
+  kind            String // CREATED | DAY_BEFORE | MORNING_OF | BEFORE_START | AT_START
+  dedupeKey       String        @unique
+  message         String
+  sentAt          DateTime      @default(now())
+
+  @@index([calendarEventId])
+}
+
+model OwnerSummaryLog {
+  id      String   @id @default(cuid())
+  userId  String
+  dateKey String // Nairobi date, YYYY-MM-DD
+  message String
+  sentAt  DateTime @default(now())
+
+  @@unique([userId, dateKey])
+}
+
+// Version 6.32 — a lawyer-accepted fact in a PER-MATTER register. Facts are
+// extracted from non-confidential matter documents, but they are never written
+// here by the AI: the advocate must accept each row. The raw wording and
+// passage id survive acceptance so the value can always be traced back.
+// Nothing here is shared across matters — there is no global clause bank.
+model MatterFact {
+  id                String    @id @default(cuid())
+  matterId          String
+  matter            Matter    @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  sourceDocumentId  String?
+  sourceDocument    Document? @relation("DocumentMatterFacts", fields: [sourceDocumentId], references: [id], onDelete: SetNull)
+  type              String // Monetary amount | Location | Party | Reference | Obligation
+  label             String
+  rawValue          String
+  normalizedValue   String?
+  currency          String?
+  period            String?
+  confidence        String
+  citationPassageId String?
+  sourceQuote       String?
+  verification      String?
+  notes             String?
+  acceptedBy        String
+  acceptedById      String?
+  acceptedAt        DateTime  @default(now())
+  createdAt         DateTime  @default(now())
+  deletedAt         DateTime?
+
+  @@index([matterId])
+  @@index([sourceDocumentId])
+}
+
+// Version 6.5 — the Version 4 approval flow now covers FILES and FOLDERS.
+// A MANAGER's delete of a document or folder records a PENDING request; an
+// owner approves (the deletion then happens) or rejects. No relations on
+// purpose: targetTitle is a snapshot so the story survives the target being
+// deleted directly by an owner while the request sat in the inbox.
+model ContentDeletionRequest {
+  id            String    @id @default(cuid())
+  targetType    String // DOCUMENT | FOLDER
+  targetId      String
+  targetTitle   String
+  context       String? // where it lives, e.g. "JAMB-001 — Mombasa Port Concession Dispute"
+  requestedBy   String
+  requestedById String
+  // Calendar dates add the RecycleBatch id so the review can restore or
+  // finally delete the exact binned batch without searching by title.
+  batchId       String?
+  status        String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  resolvedBy    String?
+  createdAt     DateTime  @default(now())
+  resolvedAt    DateTime?
+}
+
+// Version 6.41 — LEGAL HOLD. A hold is an auditable compliance flag, not a
+// role. Only an Owner or Admin may place or lift one. The target ids are plain
+// strings on purpose: a purge must never be blocked by a foreign key, and the
+// hold story must survive the row itself being deleted. One active hold per
+// target is enforced by the API; older lifted holds stay for the audit trail.
+model LegalHold {
+  id           String    @id @default(cuid())
+  targetType   String // CLIENT | MATTER | FOLDER | DOCUMENT | CALENDAR_EVENT
+  targetId     String
+  targetLabel  String
+  // When the hold was placed from a bin row, keep the batch link so lifting
+  // the hold can clear the batch flag without guessing from a label.
+  batchId      String?
+  reason       String
+  active       Boolean   @default(true)
+  placedBy     String
+  placedById   String?
+  placedAt     DateTime  @default(now())
+  liftedBy     String?
+  liftedById   String?
+  liftedAt     DateTime?
+  liftReason   String?
+
+  @@index([targetType, targetId, active])
+  @@index([active])
+}
+
+// Version 6.41 — yearly Gazette / moon-sighting confirmation for Idd and Eid.
+// Manual entry only. Until a year is confirmed, prep dates keep an amber
+// "Needs yearly check" warning instead of treating the date as settled.
+model HolidayConfirmation {
+  id          String   @id @default(cuid())
+  year        Int      @unique
+  confirmedAt DateTime
+  source      String // GAZETTE | MOON_SIGHTING
+  checkedBy   String
+  checkedById String?
+  checkedAt   DateTime @default(now())
+  note        String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// Version 6.16 — THE RECYCLE BIN's ledger. One row per delete action. Every
+// folder/document stamped with batchId belongs to exactly one batch, so the
+// bin renders one row per action and restore/purge act on the whole batch at
+// once (a folder tree deleted together comes back together). No foreign keys
+// on purpose: the rows carry plain ids, so a purge can never be blocked by a
+// constraint and the batch story survives even mid-delete.
+model RecycleBatch {
+  id               String    @id @default(cuid())
+  kind             String // DOCUMENT | FOLDER | CLIENT
+  label            String // what the bin row shows: the folder/document/client name
+  context          String? // where it lived, e.g. "JAMB-001 — Mombasa Port Concession Dispute"
+  deletedByName    String // who clicked delete (snapshot; audit survives account deletion)
+  deletedAt        DateTime
+  docCount         Int       @default(0) // snapshot at recycle time, for honest bin rows
+  folderCount      Int       @default(0)
+  // A calendar delete is a batch of one date plus any linked prep dates.
+  eventCount       Int       @default(0)
+  deletedById      String? // stable link to the deleting user's own bin
+  // Once an Owner/Admin decides, the deleting user's bin stops offering the
+  // item; the batch itself remains for oversight and the Secure Bin clock.
+  hiddenFromDeleter Boolean  @default(false)
+  // Next build round — a final delete first rests in the Secure Bin for
+  // 60 days. Legal hold blocks both ordinary and secure purge.
+  secure           Boolean   @default(false)
+  secureReason     String?
+  legalHold        Boolean   @default(false)
+  scheduledPurgeAt DateTime?
+
+  @@index([deletedAt])
+  @@index([secure])
+  @@index([deletedById])
+}
+
+// Version 5 — the notification bell. Rows are addressed to ONE user; the
+// client polls /api/notifications every 60 seconds. Types:
+//   ROLE_CHANGED        your access level was changed
+//   DELETION_REQUESTED  an owner: someone asked to delete an account
+//   DELETION_RESOLVED   the requester: the owner said yes or no
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  message   String
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  // Version 6.13 — the bell polls per user; the unread count filters on read.
+  @@index([userId, read])
+}
+
+// Version 6.22 — BILLING RECENTS. One row per user × client, the timestamp
+// bumped every time that user stands anywhere inside the client's folder
+// (the root or any subfolder — the drive view stamps it on arrival).
+// The billing dialog's "Recent clients" strip reads each user's top three.
+// Why a dedicated table and not audit-mining: the audit trail is a history
+// of CHANGES, not of visits, and scraping it per render would be slow and
+// lossy; why not localStorage: recents must follow the person across
+// devices. Upserts only, never rewritten history — and a recycled client's
+// rows simply stop matching the live-client join (restore brings the chip
+// back). A purge hard-deletes the rows via the schema cascade.
+model ClientVisit {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation("UserClientVisits", fields: [userId], references: [id], onDelete: Cascade)
+  clientId  String
+  client    Client   @relation("ClientVisits", fields: [clientId], references: [id], onDelete: Cascade)
+  visitedAt DateTime @default(now())
+
+  @@unique([userId, clientId])
+  @@index([userId, visitedAt])
+}

@@ -1,0 +1,49 @@
+/* The small part of PDF.js's text-layer CSS the inline reader actually needs.
+   Everything else in pdf_viewer.css is for the full viewer UI we do not use. */
+
+.viewport {
+  position: relative;
+  width: 100%;
+  max-height: 75vh;
+  overflow: auto;
+  padding: 16px;
+  background: #eef0f3;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.page {
+  position: relative;
+  flex: 0 0 auto;
+  background: white;
+  box-shadow: 0 2px 12px rgb(15 23 42 / 0.18);
+}
+
+.canvas {
+  display: block;
+}
+
+.textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-align: initial;
+  -webkit-text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+}
+
+.textLayer span,
+.textLayer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0 0;
+}
+
+.textLayer ::selection {
+  background: rgb(59 130 246 / 0.3);
+}

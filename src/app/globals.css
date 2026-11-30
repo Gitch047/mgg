@@ -1,0 +1,342 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+/* MGG Drive theme: deep hunter green primary, warm stone background.
+   The whole palette stays inside the green / stone / amber families — no blue hues. */
+:root {
+  --radius: 0.625rem;
+  --background: oklch(0.977 0.004 84);
+  --foreground: oklch(0.26 0.02 150);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.26 0.02 150);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.26 0.02 150);
+  --primary: oklch(0.38 0.072 155);
+  --primary-foreground: oklch(0.985 0.005 120);
+  --secondary: oklch(0.952 0.008 130);
+  --secondary-foreground: oklch(0.33 0.05 155);
+  --muted: oklch(0.952 0.006 110);
+  --muted-foreground: oklch(0.5 0.018 145);
+  --accent: oklch(0.937 0.016 140);
+  --accent-foreground: oklch(0.3 0.05 155);
+  --destructive: oklch(0.577 0.215 27.325);
+  --border: oklch(0.9 0.01 120);
+  --input: oklch(0.9 0.01 120);
+  --ring: oklch(0.55 0.08 155);
+  --chart-1: oklch(0.55 0.1 150);
+  --chart-2: oklch(0.78 0.14 85);
+  --chart-3: oklch(0.45 0.07 155);
+  --chart-4: oklch(0.68 0.11 140);
+  --chart-5: oklch(0.62 0.1 100);
+  --sidebar: oklch(0.965 0.005 110);
+  --sidebar-foreground: oklch(0.26 0.02 150);
+  --sidebar-primary: oklch(0.38 0.072 155);
+  --sidebar-primary-foreground: oklch(0.985 0.005 120);
+  --sidebar-accent: oklch(0.937 0.016 140);
+  --sidebar-accent-foreground: oklch(0.3 0.05 155);
+  --sidebar-border: oklch(0.9 0.01 120);
+  --sidebar-ring: oklch(0.55 0.08 155);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* Dialogs are CSS grids, and a grid child's default min-width:auto lets one
+   long unbreakable filename (underscores, no spaces) stretch the row past
+   the card — the 6.15.2 leak on the upload dialog. Every direct child of a
+   dialog card must be ALLOWED to shrink, so the truncate and scroll rules
+   deeper inside the row actually get their turn. min-width:0 never changes
+   a layout that already fits, so this is safe for every dialog in the app. */
+[data-slot='dialog-content'] > * {
+  min-width: 0;
+}
+
+/* Styled scrollbars for long lists */
+.mmg-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.mmg-scroll::-webkit-scrollbar-thumb {
+  background: oklch(0.8 0.025 145);
+  border-radius: 8px;
+}
+.mmg-scroll::-webkit-scrollbar-thumb:hover {
+  background: oklch(0.7 0.035 150);
+}
+.mmg-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* TipTap editor content styles (preflight resets headings/lists, so re-add them) */
+.mmg-prose {
+  font-size: 0.95rem;
+  line-height: 1.75;
+  color: var(--foreground);
+}
+.mmg-prose:focus {
+  outline: none;
+}
+.mmg-prose h2 {
+  font-size: 1.3rem;
+  font-weight: 600;
+  margin: 1.35rem 0 0.55rem;
+  letter-spacing: -0.01em;
+}
+.mmg-prose h2:first-child {
+  margin-top: 0;
+}
+.mmg-prose h3 {
+  font-size: 1.08rem;
+  font-weight: 600;
+  margin: 1.1rem 0 0.4rem;
+}
+.mmg-prose p {
+  margin: 0.55rem 0;
+}
+.mmg-prose ul {
+  list-style: disc;
+  padding-left: 1.4rem;
+  margin: 0.55rem 0;
+}
+.mmg-prose ol {
+  list-style: decimal;
+  padding-left: 1.4rem;
+  margin: 0.55rem 0;
+}
+.mmg-prose li {
+  margin: 0.3rem 0;
+}
+.mmg-prose li > p {
+  margin: 0.15rem 0;
+}
+.mmg-prose blockquote {
+  border-left: 3px solid var(--primary);
+  background: oklch(0.955 0.012 140);
+  border-radius: 0 0.4rem 0.4rem 0;
+  padding: 0.45rem 0.9rem;
+  margin: 0.8rem 0;
+  color: oklch(0.38 0.04 155);
+  font-style: italic;
+}
+.mmg-prose blockquote p {
+  margin: 0.15rem 0;
+}
+.mmg-prose hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1.4rem 0;
+}
+.mmg-prose strong {
+  font-weight: 600;
+}
+.mmg-prose em {
+  font-style: italic;
+}
+
+/* Placeholder (TipTap extension-placeholder) */
+.mmg-prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: var(--muted-foreground);
+  opacity: 0.6;
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+/* ── Version 6.7 — tables, pictures, and the header/footer strips ────────── */
+.mmg-prose .tableWrapper {
+  overflow-x: auto;
+}
+.mmg-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.8rem 0;
+  table-layout: fixed;
+}
+.mmg-prose th,
+.mmg-prose td {
+  border: 1px solid oklch(0.87 0.012 150);
+  padding: 0.35rem 0.55rem;
+  vertical-align: top;
+  text-align: left;
+  position: relative;
+  min-width: 2em;
+}
+.mmg-prose th {
+  background: oklch(0.955 0.012 140);
+  font-weight: 600;
+}
+/* The cell TipTap marks as selected gets the same wash a word processor gives */
+.mmg-prose .selectedCell {
+  position: relative;
+}
+.mmg-prose .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: oklch(0.72 0.09 150 / 0.18);
+  pointer-events: none;
+}
+/* Column resize handle (TableKit resizable) */
+.mmg-prose .column-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -2px;
+  width: 4px;
+  background: oklch(0.7 0.09 150);
+  pointer-events: none;
+}
+.resize-cursor {
+  cursor: col-resize;
+}
+/* Pictures inserted from Insert > Image */
+.mmg-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.4rem;
+  margin: 0.6rem 0;
+}
+.mmg-prose sub,
+.mmg-prose sup {
+  font-size: 0.72em;
+}
+/* The letterhead strips: a light dashed frame while editing, so the writer
+   can see the strip's extent; it prints as plain content, no frame. */
+.mmg-doc-header {
+  border-bottom: 1px dashed var(--border);
+  padding-bottom: 0.6rem;
+  margin-bottom: 1.1rem;
+}
+.mmg-doc-footer {
+  border-top: 1px dashed var(--border);
+  padding-top: 0.6rem;
+  margin-top: 1.4rem;
+}
+@media print {
+  .mmg-doc-header,
+  .mmg-doc-footer {
+    border-color: #ddd;
+  }
+}
+
+/* ── Version 6.8 — the AI-suggestion indicator, gated in 6.26 ───────────────
+   The amber wash says "these words came from the assistant"; the chip offers
+   Approve or Reject. Both are DECORATIONS — they exist only in the editor
+   view, never in the saved HTML. While .mgg-ai-pending is on, autosave is
+   suppressed: nothing lands in the document until the writer approves it. */
+.mgg-ai-highlight {
+  background-color: rgb(254 243 199); /* amber-100 */
+  box-shadow: inset 0 -2px 0 rgb(251 191 36 / 0.55); /* amber-400 */
+  border-radius: 2px;
+  transition: background-color 150ms ease;
+}
+.mgg-ai-pending {
+  background-color: rgb(219 234 254); /* blue-100 — visibly NOT saved yet */
+  box-shadow: inset 0 -2px 0 rgb(59 130 246 / 0.7); /* blue-500 */
+}
+/* The section the assistant is working on. Violet = anchored target,
+   blue = AI words waiting for approval. A decoration, never saved. */
+.mgg-ai-anchor {
+  background-color: rgb(237 233 254); /* violet-100 */
+  box-shadow: inset 0 -2px 0 rgb(139 92 246 / 0.65); /* violet-500 */
+  border-radius: 2px;
+}
+.mgg-ai-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  vertical-align: baseline;
+  margin-left: 6px;
+  padding: 1px 4px 1px 8px;
+  border: 1px solid rgb(59 130 246 / 0.7);
+  border-radius: 999px;
+  background: #eff6ff; /* blue-50 */
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  user-select: none;
+}
+.mgg-ai-chip-label {
+  font-weight: 600;
+  color: rgb(30 64 175); /* blue-800 */
+  letter-spacing: 0.01em;
+}
+.mgg-ai-chip button {
+  border: 0;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  color: rgb(68 64 60); /* stone-700 */
+  background: transparent;
+}
+.mgg-ai-chip button:hover {
+  background: rgb(251 191 36 / 0.35);
+}
+.mgg-ai-chip button[data-ai-act='approve']:hover {
+  background: rgb(134 239 172 / 0.6); /* green-300 */
+  color: rgb(20 83 45);
+}
+.mgg-ai-chip button[data-ai-act='reject']:hover {
+  background: rgb(252 165 165 / 0.6); /* red-300 */
+  color: rgb(127 29 29);
+}
+@media print {
+  .mgg-ai-highlight {
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+  .mgg-ai-chip {
+    display: none !important;
+  }
+}
