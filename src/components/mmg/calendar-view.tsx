@@ -28,13 +28,16 @@ import {
   Landmark,
   Loader2,
   Search,
+  Send,
   Trash2,
+  Undo2,
   Upload,
   Video,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { eachDayOfInterval, endOfMonth, endOfWeek, format, isSameMonth, isToday, startOfMonth, startOfWeek } from 'date-fns';
 import {
+  canConfirmCalendarCompletion,
   canEditFloor,
   canManageAccess,
   canManageCourtDirectory,
@@ -110,6 +113,10 @@ function formatNairobiClock(time: string): string {
   const suffix = hour >= 12 ? 'PM' : 'AM';
   const twelve = hour % 12 === 0 ? 12 : hour % 12;
   return `${twelve}:${minute} ${suffix} Nairobi`;
+}
+
+function pricingKes(value: number): string {
+  return `KES ${value.toLocaleString('en-KE', { maximumFractionDigits: Number.isInteger(value) ? 0 : 2 })}`;
 }
 
 function workMaterialLabel(status: CalendarEventRow['workMaterialStatus']): string {
@@ -231,12 +238,17 @@ export function CalendarView({
   onOpenFolder,
   onOpenDocument,
   onChanged,
+  focusEventId,
+  onFocusEventHandled,
 }: {
   user: LexUser;
   onOpenClient: (clientId: string) => void;
   onOpenFolder: (clientId: string, matterId: string, folderId: string) => void;
   onOpenDocument: (id: string) => void;
   onChanged?: () => void;
+  // Version 6.43 — a notification opens the exact calendar date.
+  focusEventId?: string | null;
+  onFocusEventHandled?: () => void;
 }) {
   const [events, setEvents] = useState<CalendarEventRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -263,6 +275,9 @@ export function CalendarView({
   const [uploadBusy, setUploadBusy] = useState(false);
   const [reasonOpen, setReasonOpen] = useState(false);
   const [reason, setReason] = useState('');
+  // Version 6.43 — Owner/Admin send-back note for a proposed completion.
+  const [sendBackOpen, setSendBackOpen] = useState(false);
+  const [completionNote, setCompletionNote] = useState('');
   const [mismatchNote, setMismatchNote] = useState('');
   const [working, setWorking] = useState(false);
   const remindersRunFor = useRef<string | null>(null);
@@ -270,6 +285,7 @@ export function CalendarView({
 
   const master = canSeeMasterCalendar(user.role);
   const manager = canVerifyWorkMaterial(user.role);
+  const canConfirmCompletion = canConfirmCalendarCompletion(user.role);
   const canCreate = canEditFloor(user.role);
   const effectiveView: 'mine' | 'all' = master ? view : 'mine';
 
@@ -295,6 +311,18 @@ export function CalendarView({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
+
+  // A notification can name one date. Once the list carries it, open the
+  // dialog and move the grid to that month; the shell then clears the hint.
+  useEffect(() => {
+    if (!focusEventId) return;
+    const target = events.find((event) => event.id === focusEventId);
+    if (!target) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSelected(target);
+    setCursor(startOfMonth(new Date(target.date)));
+    onFocusEventHandled?.();
+  }, [focusEventId, events, onFocusEventHandled]);
 
   // One idempotent sweep per signed-in account per mounted calendar. The route
   // dedupes bells by date, so repeated calls are harmless — but there is no
@@ -347,9 +375,16 @@ export function CalendarView({
   }, [events, search]);
 
   // Staff for the assignment control come from the same bootstrap the drive
-  // uses; departments come from the dates already on the calendar.
+  // uses.
   const staff = useMemo(() => (boot?.users ?? []).filter((u) => !u.isClient), [boot]);
+
+  // Version 6.43 - the maintained directory is the source. Calendar labels are
+  // only a fallback for old deployments whose bootstrap predates the directory.
   const eventDepartments = useMemo(() => {
+    const managed = (boot?.departments ?? [])
+      .filter((department) => department.active)
+      .map((department) => ({ id: department.id, name: department.name }));
+    if (managed.length > 0) return managed;
     const map = new Map<string, string>();
     for (const event of events) {
       if (event.department) map.set(event.department.id, event.department.name);
@@ -358,7 +393,7 @@ export function CalendarView({
     return [...map.entries()]
       .map(([id, name]) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [events, selected]);
+  }, [boot, events, selected]);
 
   // Where a newly uploaded file can land. A folder/document date already knows
   // its matter; a client-level date can use any of that client's matters.
@@ -547,6 +582,29 @@ export function CalendarView({
     } finally {
       setWorking(false);
     }
+  };
+
+  // Completion is proposed by whoever did the work; only Owner/Admin can
+  // confirm it or send it back with the note Billing will read.
+  const setCompletion = async (action: 'PROPOSE' | 'CONFIRM' | 'SEND_BACK') => {
+    if (!selected) return;
+    if (action === 'SEND_BACK' && !completionNote.trim()) {
+      toast.error('Say what still needs work before sending the date back.');
+      return;
+    }
+    await applyPatch(
+      {
+        completionAction: action,
+        ...(action === 'SEND_BACK' ? { needsWorkNote: completionNote.trim() } : {}),
+      },
+      action === 'PROPOSE'
+        ? 'Completion proposed. An Owner or Admin must confirm it before Billing can approve the charge.'
+        : action === 'CONFIRM'
+          ? 'Completion confirmed. The ARO charge can now be approved in Billing.'
+          : 'Sent back for more work. The assignee has the note.'
+    );
+    setSendBackOpen(false);
+    setCompletionNote('');
   };
 
   // Three separate answers to the amber court-link prompt. "Check link" uses
@@ -1132,7 +1190,7 @@ export function CalendarView({
                         disabled={working}
                         onValueChange={(value) => void applyPatch(
                           { eventType: value as CalendarEventType },
-                          'Event type saved. Work material hints and billing defaults follow this type.'
+                          'Event type saved. ARO pricing for this date follows this type.'
                         )}
                       >
                         <SelectTrigger id="cal-event-type" className="h-8 w-full text-xs">
@@ -1149,6 +1207,169 @@ export function CalendarView({
                     <p className="rounded-md border px-3 py-2">
                       <span className="text-muted-foreground">Event type: </span>
                       <span className="font-medium">{calendarEventTypeLabel(selected.eventType)}</span>
+                    </p>
+                  )}
+                  {/* Version 6.43 — ARO is matched from this date's event type.
+                      The figure is a proposal until Billing approves it; a
+                      manager can change the type above to re-match the trigger
+                      or override the amount in the Billing desk. */}
+                  {selected.kind === 'ACTUAL' && selected.draftCharges !== undefined && (
+                    <div className="space-y-1 rounded-md border border-sky-300 bg-sky-50 px-3 py-2 text-xs text-sky-950 sm:col-span-2">
+                      <p className="flex items-center gap-1.5 font-medium">
+                        <Landmark className="h-3.5 w-3.5" />
+                        ARO pricing for this date
+                      </p>
+                      {selected.draftCharges.length === 0 ? (
+                        <p className="text-[11px]">
+                          No draft yet. Saving this actual date prices it from its matter&apos;s ARO rules; a client-only
+                          date lands at zero and needs a figure.
+                        </p>
+                      ) : (
+                        (() => {
+                          const draft = selected.draftCharges[0];
+                          const corrected = draft.adjustedAt !== null;
+                          return (
+                            <>
+                              <p className="text-[11px]">
+                                <span className="font-semibold">{pricingKes(draft.amount)}</span>
+                                {draft.calculatedAmount !== null ? ` · ARO estimate ${pricingKes(draft.calculatedAmount)}` : ' · no rule estimate'}
+                                {` · ${draft.status.toLowerCase()}`}
+                                {corrected ? ' · corrected by a manager' : ''}
+                              </p>
+                              {draft.note && <p className="text-[11px] text-sky-900">{draft.note}</p>}
+                              {corrected && draft.adjustmentReason && (
+                                <p className="text-[11px] text-sky-900">Reason: {draft.adjustmentReason}</p>
+                              )}
+                              <p className="text-[11px] text-sky-900">
+                                The trigger follows the event type. Change it above to re-match, or override the figure in
+                                Billing before approval.
+                              </p>
+                            </>
+                          );
+                        })()
+                      )}
+                    </div>
+                  )}
+
+                  {/* Version 6.42 — completion is a real action, not a read-only
+                      badge. Completing an ACTUAL date is the moment its ARO
+                      draft becomes due; the draft itself already exists. */}
+                  {manager || selected.assignedToId === user.id || (!selected.assignedToId && selected.createdBy === user.name) ? (
+                    <div className="space-y-1.5 rounded-md border px-3 py-2">
+                      <Label htmlFor="cal-status">Status</Label>
+                      <Select
+                        value={selected.status}
+                        disabled={working}
+                        onValueChange={(value) => {
+                          if (value === 'COMPLETED') {
+                            void setCompletion('PROPOSE');
+                          } else {
+                            void applyPatch(
+                              { status: value as CalendarEventStatus },
+                              'Status saved.'
+                            );
+                          }
+                        }}
+                      >
+                        <SelectTrigger id="cal-status" className="h-8 w-full text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="SCHEDULED">Scheduled</SelectItem>
+                          <SelectItem value="COMPLETED">Completed — propose for confirmation</SelectItem>
+                          <SelectItem value="MISSED">Missed</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ) : (
+                    <p className="rounded-md border px-3 py-2">
+                      <span className="text-muted-foreground">Status: </span>
+                      <span className="font-medium">
+                        {selected.status === 'COMPLETED' ? 'Completed' : selected.status === 'MISSED' ? 'Missed' : 'Scheduled'}
+                      </span>
+                    </p>
+                  )}
+
+                  {/* Version 6.43 — the second key. The assignee's proposal alone
+                      never unlocks Billing; an Owner/Admin confirms or sends it
+                      back with a note the assignee can act on. */}
+                  {selected.status === 'COMPLETED' && (
+                    <div className={cn(
+                      'space-y-1.5 rounded-md border px-3 py-2 text-xs sm:col-span-2',
+                      selected.completionConfirmedAt
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                        : 'border-amber-400 bg-amber-50 text-amber-950'
+                    )}>
+                      <p className="flex items-center gap-1.5 font-medium">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {selected.completionConfirmedAt ? 'Completion confirmed' : 'Completion awaiting confirmation'}
+                      </p>
+                      {selected.completionConfirmedAt ? (
+                        <p className="text-[11px]">
+                          Confirmed by {selected.completionConfirmedBy ?? 'an Owner/Admin'}
+                          {selected.completionConfirmedAt ? ` on ${formatNairobiDate(selected.completionConfirmedAt)}` : ''}. The ARO charge can now be approved in Billing.
+                        </p>
+                      ) : (
+                        <>
+                          <p className="text-[11px]">
+                            {selected.completionProposedAt
+                              ? `Proposed by ${selected.completionProposedBy ?? 'the assignee'}${selected.completionProposedAt ? ` on ${formatNairobiDate(selected.completionProposedAt)}` : ''}.`
+                              : 'This date is marked completed and is waiting for a proposal/confirmation.'}
+                            {' '}Billing cannot approve its charge until an Owner or Admin confirms.
+                          </p>
+                          {canConfirmCompletion && (
+                            <div className="flex flex-wrap gap-1.5">
+                              <Button
+                                size="sm"
+                                className="h-7 gap-1 px-2 text-[11px]"
+                                disabled={working}
+                                onClick={() => void setCompletion('CONFIRM')}
+                              >
+                                <CheckCircle2 className="h-3 w-3" /> Confirm completion
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 gap-1 px-2 text-[11px]"
+                                disabled={working}
+                                onClick={() => setSendBackOpen((open) => !open)}
+                              >
+                                <Undo2 className="h-3 w-3" /> Send back
+                              </Button>
+                            </div>
+                          )}
+                          {canConfirmCompletion && sendBackOpen && (
+                            <div className="space-y-1.5 rounded border border-amber-300 bg-white/70 p-2">
+                              <Label htmlFor="completion-note" className="text-[10px]">What still needs work?</Label>
+                              <Input
+                                id="completion-note"
+                                value={completionNote}
+                                onChange={(event) => setCompletionNote(event.target.value)}
+                                placeholder="A short note for the assignee"
+                                maxLength={300}
+                                className="h-8 text-xs"
+                              />
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                className="h-7 gap-1 px-2 text-[11px]"
+                                disabled={working || !completionNote.trim()}
+                                onClick={() => void setCompletion('SEND_BACK')}
+                              >
+                                <Send className="h-3 w-3" /> Send back with note
+                              </Button>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {selected.status !== 'COMPLETED' && selected.needsWorkNote && (
+                    <p className="rounded-md border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] text-amber-950 sm:col-span-2">
+                      <Undo2 className="mr-1 inline h-3.5 w-3.5" />
+                      Sent back by {selected.needsWorkBy ?? 'an Owner/Admin'}
+                      {selected.needsWorkAt ? ` on ${formatNairobiDate(selected.needsWorkAt)}` : ''}: {selected.needsWorkNote}
                     </p>
                   )}
                   {selected.parentEvent && (

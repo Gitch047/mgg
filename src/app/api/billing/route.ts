@@ -9,6 +9,7 @@ import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { canSeeBilling } from '@/lib/acl';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
+import { billingScopeForUser } from '@/lib/billing-access';
 
 const money = (n: number) => Math.round(n * 100) / 100;
 
@@ -24,14 +25,29 @@ export async function GET(request: Request) {
     );
   }
 
+  const scope = await billingScopeForUser(user);
   const clients = await db.client.findMany({
-    where: { deletedAt: null },
+    where: {
+      deletedAt: null,
+      ...(scope.all ? {} : { id: { in: [...scope.clientIds] } }),
+    },
     select: {
       id: true,
       name: true,
       hourlyRate: true,
       timeEntries: { select: { hours: true, rateAtEntry: true } },
-      expenses: { select: { amount: true } },
+      expenses: {
+        select: {
+          amount: true,
+          depositApplications: { where: { reversedAt: null }, select: { amount: true } },
+        },
+      },
+      deposits: {
+        select: {
+          amount: true,
+          applications: { where: { reversedAt: null }, select: { amount: true } },
+        },
+      },
     },
     orderBy: { name: 'asc' },
   });
@@ -41,6 +57,12 @@ export async function GET(request: Request) {
     // Same snapshot-honoring math as the per-client ledger.
     const fees = c.timeEntries.reduce((s, e) => s + e.hours * (e.rateAtEntry ?? c.hourlyRate ?? 0), 0);
     const costs = c.expenses.reduce((s, e) => s + e.amount, 0);
+    const depositApplied = c.deposits.reduce(
+      (sum, deposit) => sum + deposit.applications.reduce((inner, application) => inner + application.amount, 0),
+      0
+    );
+    const depositAvailable = c.deposits.reduce((sum, deposit) => sum + deposit.amount, 0) - depositApplied;
+    const total = fees + costs;
     return {
       id: c.id,
       name: c.name,
@@ -48,7 +70,10 @@ export async function GET(request: Request) {
       hours: money(hours),
       fees: money(fees),
       costs: money(costs),
-      total: money(fees + costs),
+      total: money(total),
+      depositAvailable: money(depositAvailable),
+      depositApplied: money(depositApplied),
+      amountDue: money(total - depositApplied),
     };
   });
 
@@ -58,9 +83,12 @@ export async function GET(request: Request) {
       fees: money(rows.reduce((s, r) => s + r.fees, 0)),
       costs: money(rows.reduce((s, r) => s + r.costs, 0)),
       total: money(rows.reduce((s, r) => s + r.total, 0)),
+      depositAvailable: money(rows.reduce((s, r) => s + r.depositAvailable, 0)),
+      depositApplied: money(rows.reduce((s, r) => s + r.depositApplied, 0)),
+      amountDue: money(rows.reduce((s, r) => s + r.amountDue, 0)),
       clients: rows.length,
       billedClients: rows.filter((r) => r.total > 0).length,
     },
-    clients: rows.sort((a, b) => b.total - a.total),
+    clients: rows.sort((a, b) => b.amountDue - a.amountDue),
   });
 }

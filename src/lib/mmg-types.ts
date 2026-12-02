@@ -146,6 +146,12 @@ export interface NotificationRow {
   message: string;
   read: boolean;
   createdAt: string;
+  // Version 6.43 — click-through metadata. actionUrl is an in-app hint such as
+  // "/calendar?event=..." or "/billing?client=..."; targetType/targetId are the
+  // stable object identity the shell follows.
+  targetType?: string | null;
+  targetId?: string | null;
+  actionUrl?: string | null;
 }
 
 // Version 4 — one row of the owner's deletion approval inbox.
@@ -241,6 +247,8 @@ export interface DraftChargeRow {
   departmentId: string | null;
   expenseType: string;
   amount: number;
+  // Version 6.42 — the immutable ARO/rule figure behind the proposal.
+  calculatedAmount: number | null;
   receiptAmount: number | null;
   source: string;
   status: DraftChargeStatus;
@@ -249,9 +257,24 @@ export interface DraftChargeRow {
   createdAt: string;
   resolvedBy: string | null;
   resolvedAt: string | null;
+  // Version 6.42 — null means the figure still equals the rule estimate.
+  adjustedBy: string | null;
+  adjustedAt: string | null;
+  adjustmentReason: string | null;
   client: { id: string; name: string } | null;
   department: { id: string; name: string } | null;
-  calendarEvent: { id: string; title: string; date: string } | null;
+  calendarEvent: {
+    id: string;
+    title: string;
+    date: string;
+    status?: CalendarEventStatus;
+    kind?: CalendarEventKind;
+    completionProposedAt?: string | null;
+    completionProposedBy?: string | null;
+    completionConfirmedAt?: string | null;
+    completionConfirmedBy?: string | null;
+    needsWorkNote?: string | null;
+  } | null;
   // Version 6.40 — calculator drafts ride the same approval gate. The line
   // keeps its citation on the ledger when a human approves it.
   matter?: { id: string; reference: string; name: string } | null;
@@ -425,6 +448,21 @@ export interface MatterCostLineRow {
   updatedAt: string;
 }
 
+export interface MatterBillingSummary {
+  forecast: number;
+  overdueForecast: number;
+  awaitingConfirmation: number;
+  readyToApprove: number;
+  manualProposal: number;
+  posted: number;
+  unbilled: number;
+  depositApplied: number;
+  amountDue: number;
+  depositsOnMatter: number;
+  depositsOnAccount: number;
+  invoiceCount: number;
+}
+
 export interface MatterFeesData {
   /** Server-computed: true only when this user may change the figures. */
   canEdit: boolean;
@@ -434,6 +472,9 @@ export interface MatterFeesData {
   totals: { professional: number; disbursements: number; vat: number; total: number };
   warnings?: string[];
   ruleSet?: AroRuleSetRow;
+  // Version 6.43 - forecast/deposit visibility for this matter. Null for a
+  // role or scope that may not see money.
+  billing?: MatterBillingSummary | null;
 }
 
 // Version 6.5 — one diary date on the firm calendar, with the labels that say
@@ -467,6 +508,16 @@ export interface CalendarEventRow {
   allDay: boolean;
   startTime: string | null; // Nairobi "HH:mm"
   status: CalendarEventStatus;
+  // Version 6.43 — the assignee proposes completion; Owner/Admin confirms.
+  completionProposedBy: string | null;
+  completionProposedById: string | null;
+  completionProposedAt: string | null;
+  completionConfirmedBy: string | null;
+  completionConfirmedById: string | null;
+  completionConfirmedAt: string | null;
+  needsWorkNote: string | null;
+  needsWorkBy: string | null;
+  needsWorkAt: string | null;
   assignedToId: string | null;
   assignedTo: CalendarPersonStub | null;
   departmentId: string | null;
@@ -502,6 +553,21 @@ export interface CalendarEventRow {
   verifiedBy: string | null;
   verifiedAt: string | null;
   workMaterials: WorkMaterialRow[];
+
+  // Version 6.43 — the ARO draft this date owns. Present only for a role that
+  // may see billing; absent (not empty) for everyone else.
+  draftCharges?: {
+    id: string;
+    status: string;
+    source: string;
+    amount: number;
+    calculatedAmount: number | null;
+    expenseType: string;
+    note: string | null;
+    adjustedAt: string | null;
+    adjustmentReason: string | null;
+    createdAt: string;
+  }[];
 
   // Physical file reconciliation.
   physicalFileRef: string | null;
@@ -586,9 +652,85 @@ export interface ClientExpenseRow {
   type: string;
   description: string | null;
   amount: number;
+  matterId: string | null;
+  matter: { id: string; reference: string; name: string } | null;
   addedBy: string;
   addedById: string | null;
   createdAt: string;
+  // Version 6.43 — invoice and deposit state of this posted charge.
+  invoiceId: string | null;
+  invoiceNumber: string | null;
+  invoicedAt: string | null;
+  invoiceStatus: string | null;
+  depositApplied: number;
+  balance: number;
+  depositApplications: Array<
+    DepositApplicationRow & {
+      deposit: {
+        id: string;
+        receivedAt: string;
+        reference: string | null;
+        amount: number;
+        method: string | null;
+      };
+    }
+  >;
+}
+
+export interface DepositApplicationRow {
+  id: string;
+  depositId: string;
+  clientExpenseId: string | null;
+  amount: number;
+  appliedAt: string;
+  appliedBy: string;
+  appliedById: string | null;
+  notes: string | null;
+  reversedAt: string | null;
+  reversedBy: string | null;
+  reversalReason: string | null;
+  clientExpense?: {
+    id: string;
+    description: string | null;
+    type: string;
+    date: string;
+  } | null;
+}
+
+export interface ClientDepositRow {
+  id: string;
+  clientId: string;
+  matterId: string | null;
+  matter: { id: string; reference: string; name: string } | null;
+  amount: number;
+  receivedAt: string;
+  method: string | null;
+  reference: string | null;
+  notes: string | null;
+  createdBy: string;
+  createdById: string | null;
+  createdAt: string;
+  updatedBy: string | null;
+  updatedAt: string;
+  applied: number;
+  available: number;
+  applications: DepositApplicationRow[];
+}
+
+export interface InvoiceRow {
+  id: string;
+  number: string;
+  from: string;
+  to: string;
+  totalFees: number;
+  totalCosts: number;
+  depositApplied: number;
+  amountDue: number;
+  status: string;
+  createdAt: string;
+  createdBy: string;
+  sentAt: string | null;
+  sentBy: string | null;
 }
 
 // GET /api/clients/[id]/billing — the client's whole ledger, managers and up.
@@ -596,7 +738,31 @@ export interface ClientBillingData {
   client: { id: string; name: string; hourlyRate: number | null };
   entries: TimeEntryRow[];
   expenses: ClientExpenseRow[];
-  totals: { hours: number; fees: number; costs: number; total: number };
+  deposits: ClientDepositRow[];
+  invoices: InvoiceRow[];
+  matters: { id: string; reference: string; name: string }[];
+  draftSummary: {
+    forecast: number;
+    overdueForecast: number;
+    awaitingConfirmation: number;
+    readyToApprove: number;
+    manualProposal: number;
+    notBillable: number;
+    posted: number;
+  };
+  // Version 6.43 — the queue of posted charges that still need an invoice, and
+  // the gross/remaining figures for charges already invoiced.
+  unbilled: { count: number; amount: number };
+  postedCharges: { count: number; amount: number; balance: number };
+  totals: {
+    hours: number;
+    fees: number;
+    costs: number;
+    total: number;
+    depositAvailable: number;
+    depositApplied: number;
+    amountDue: number;
+  };
 }
 
 // GET /api/billing — the firm-wide snapshot behind the drive's Billing
@@ -609,10 +775,24 @@ export interface BillingSummaryRow {
   fees: number;
   costs: number;
   total: number;
+  // Version 6.43 — deposit money already received and the net amount due.
+  depositAvailable: number;
+  depositApplied: number;
+  amountDue: number;
 }
 
 export interface BillingSummaryData {
-  totals: { hours: number; fees: number; costs: number; total: number; clients: number; billedClients: number };
+  totals: {
+    hours: number;
+    fees: number;
+    costs: number;
+    total: number;
+    depositAvailable: number;
+    depositApplied: number;
+    amountDue: number;
+    clients: number;
+    billedClients: number;
+  };
   clients: BillingSummaryRow[];
 }
 
@@ -624,9 +804,20 @@ export interface RecentBillingClientsData {
   clients: { id: string; name: string; visitedAt: string }[];
 }
 
+export interface DepartmentRow {
+  id: string;
+  name: string;
+  active: boolean;
+  createdAt: string;
+  counts?: { users: number; calendarEvents: number; billingRules: number; draftCharges: number };
+}
+
 export interface BootstrapData {
   users: LexUser[];
   clients: LexClient[];
+  // Version 6.43 — the maintained department directory. Active rows feed the
+  // pickers; archived rows stay visible in management screens only.
+  departments?: DepartmentRow[];
   audit: AuditRow[];
   currentUser: LexUser | null;
   // Populated for managers and owners (they administer shares). Guests receive

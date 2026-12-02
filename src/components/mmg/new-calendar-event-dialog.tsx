@@ -154,12 +154,18 @@ export function NewCalendarEventDialog({
   const chosen = targetOptions.find((o) => o.key === targetKey) ?? null;
   const staff = useMemo(() => (boot?.users ?? []).filter((u) => !u.isClient), [boot]);
   const departments = useMemo(() => {
+    // Version 6.43 - the maintained directory wins; event labels are only a
+    // fallback for old bootstrap payloads that predate it.
+    const managed = (boot?.departments ?? [])
+      .filter((department) => department.active)
+      .map((department) => ({ id: department.id, name: department.name }));
+    if (managed.length > 0) return managed;
     const map = new Map<string, string>();
     for (const event of events) {
       if (event.department) map.set(event.department.id, event.department.name);
     }
     return [...map.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
-  }, [events]);
+  }, [boot, events]);
   const parentEvents = useMemo(() => events.filter((event) => event.kind === 'ACTUAL'), [events]);
   const previewDate = prepMode === 'auto' && kind === 'PREP' && parentEventId !== 'none' && leadDays !== 'none'
     ? previousWorkingDayNairobiDateKey(

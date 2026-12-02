@@ -11,32 +11,32 @@ datasource db {
 }
 
 model User {
-  id               String            @id @default(cuid())
-  name             String
-  email            String            @unique
-  role             Int
-  isClient         Boolean           @default(false)
-  createdAt        DateTime          @default(now())
+  id                 String            @id @default(cuid())
+  name               String
+  email              String            @unique
+  role               Int
+  isClient           Boolean           @default(false)
+  createdAt          DateTime          @default(now())
   // Version 6: scrypt hash of the account password. Null = a Google-only
   // account that has never set a password. Never leaves the server.
-  passwordHash     String?
+  passwordHash       String?
   // Version 6.2: Google's stable subject id, stamped on first Google sign-in
   // (or on the first password sign-in that follows one). Unique per account.
-  googleId         String?           @unique
+  googleId           String?           @unique
   // Explicit per-resource shares handed out by managers/owners. A GUEST sees
   // ONLY the resources listed here — that is the whole Guest access model.
-  grants           ResourceGrant[]   @relation("UserGrants")
+  grants             ResourceGrant[]   @relation("UserGrants")
   // Version 6.40 — MATTER ACCESS. A matter has one responsible advocate and
   // records who opened it. Managers, Owners and Admin still see all matters;
   // below that floor these two fields decide the user's own matters.
-  responsibleMatters Matter[]        @relation("MatterResponsibleUser")
-  createdMatters     Matter[]        @relation("MatterCreatedBy")
+  responsibleMatters Matter[]          @relation("MatterResponsibleUser")
+  createdMatters     Matter[]          @relation("MatterCreatedBy")
   // Version 6.22 — this user's client-folder footprints (billing recents).
-  clientVisits     ClientVisit[]     @relation("UserClientVisits")
+  clientVisits       ClientVisit[]     @relation("UserClientVisits")
   // Version 4: deletion requests that target this account; Version 5:
   // notifications addressed to this account.
-  deletionRequests DeletionRequest[] @relation("DeletionTarget")
-  notifications    Notification[]    @relation("UserNotifications")
+  deletionRequests   DeletionRequest[] @relation("DeletionTarget")
+  notifications      Notification[]    @relation("UserNotifications")
 
   // Next build round — department, diary assignment and oversight work.
   departmentId           String?
@@ -51,11 +51,17 @@ model User {
 model Department {
   id             String          @id @default(cuid())
   name           String          @unique
+  // Version 6.43 — departments are a maintained firm directory now, not a list
+  // scraped from old calendar rows. Archived departments keep their history but
+  // disappear from new-date pickers.
+  active         Boolean         @default(true)
   createdAt      DateTime        @default(now())
   users          User[]          @relation("UserDepartment")
   calendarEvents CalendarEvent[] @relation("CalendarEventDepartment")
   billingRules   BillingRule[]
   draftCharges   DraftCharge[]
+
+  @@index([active])
 }
 
 model Client {
@@ -87,6 +93,10 @@ model Client {
 
   grants       ResourceGrant[] @relation("ClientGrants")
   draftCharges DraftCharge[]
+  // Version 6.43 — client money received on account and the applications that
+  // deplete it. Deposits are never silently netted against a charge.
+  deposits     ClientDeposit[]
+  invoices     Invoice[]
 
   @@index([batchId])
 }
@@ -112,9 +122,13 @@ model TimeEntry {
   loggedById  String?
   loggedBy    String
   createdAt   DateTime @default(now())
+  // Version 6.43 — an issued invoice freezes this row onto one invoice number.
+  invoiceId   String?
+  invoice     Invoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
 
   @@index([clientId])
   @@index([date])
+  @@index([invoiceId])
 }
 
 // Version 6.19 — BILLING: a disbursement charged through to the client —
@@ -123,19 +137,62 @@ model TimeEntry {
 // specifics ("Mombasa ELC filing fee"). Same Recycle Bin lifecycle as
 // TimeEntry: the client's card owns them, cascade on purge.
 model ClientExpense {
-  id          String   @id @default(cuid())
-  clientId    String
-  client      Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  type        String // COURT_FILING | LAND_REGISTRY | ADMINISTRATIVE | TRAVEL | OTHER
-  description String?
-  amount      Float
-  date        DateTime
-  addedById   String?
-  addedBy     String
-  createdAt   DateTime @default(now())
+  id                  String               @id @default(cuid())
+  clientId            String
+  client              Client               @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  // Version 6.43 — a posted ARO charge keeps its matter so matter-earmarked
+  // deposits can never pay another matter's bill.
+  matterId            String?
+  matter              Matter?              @relation(fields: [matterId], references: [id], onDelete: SetNull)
+  type                String // COURT_FILING | LAND_REGISTRY | ADMINISTRATIVE | TRAVEL | OTHER
+  description         String?
+  amount              Float
+  date                DateTime
+  addedById           String?
+  addedBy             String
+  createdAt           DateTime             @default(now())
+  // Version 6.43 — which deposit installments paid this charge.
+  depositApplications DepositApplication[]
+  // Version 6.43 — the invoice that froze this posted charge.
+  invoiceId           String?
+  invoice             Invoice?             @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
 
   @@index([clientId])
+  @@index([matterId])
   @@index([date])
+  @@index([invoiceId])
+}
+
+// Version 6.43 — a formal demand for payment. The line rows (expenses and
+// time entries) point back with invoiceId, so one posted charge can never be
+// invoiced twice. Deposit money is already applied to posted expenses before
+// the invoice is issued; depositApplied snapshots the credit shown on this
+// document.
+model Invoice {
+  id             String          @id @default(cuid())
+  number         String          @unique
+  clientId       String
+  client         Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  matterId       String?
+  matter         Matter?         @relation(fields: [matterId], references: [id], onDelete: SetNull)
+  from           DateTime
+  to             DateTime
+  totalFees      Float           @default(0)
+  totalCosts     Float           @default(0)
+  depositApplied Float           @default(0)
+  amountDue      Float           @default(0)
+  status         String          @default("ISSUED") // ISSUED | SENT | PAID | CANCELLED
+  createdBy      String
+  createdById    String?
+  createdAt      DateTime        @default(now())
+  sentAt         DateTime?
+  sentBy         String?
+  notes          String?
+  expenses       ClientExpense[]
+  timeEntries    TimeEntry[]
+
+  @@index([clientId, createdAt])
+  @@index([matterId])
 }
 
 model Matter {
@@ -159,6 +216,11 @@ model Matter {
   feeProfile   MatterFeeProfile?
   costLines    MatterCostLine[]
   draftCharges DraftCharge[]
+  // Version 6.43 — deposits may be earmarked to one matter, or left at client
+  // level when the client is paying generally on account.
+  deposits     ClientDeposit[]
+  expenses     ClientExpense[]
+  invoices     Invoice[]
 
   // Version 6.41 — legal hold is a compliance flag, not a seventh role.
   legalHold Boolean @default(false)
@@ -387,27 +449,39 @@ model CalendarEvent {
   createdAt  DateTime  @default(now())
 
   // Next build round — actual events and their internal prep dates.
-  kind          String          @default("ACTUAL") // ACTUAL | PREP
+  kind                    String    @default("ACTUAL") // ACTUAL | PREP
   // Version 6.41 — a plain event type drives billing defaults and the
   // advisory "usual material" hint. It is never a permission gate.
-  eventType     String          @default("OTHER") // COURT_HEARING | MENTION | FILING | REGISTRY_VISIT | CLIENT_MEETING | OTHER
-  allDay        Boolean         @default(true)
-  startTime     String? // "HH:mm" in Nairobi time; null for all-day dates
-  status        String          @default("SCHEDULED") // SCHEDULED | COMPLETED | MISSED
+  eventType               String    @default("OTHER") // COURT_HEARING | MENTION | FILING | REGISTRY_VISIT | CLIENT_MEETING | OTHER
+  allDay                  Boolean   @default(true)
+  startTime               String? // "HH:mm" in Nairobi time; null for all-day dates
+  status                  String    @default("SCHEDULED") // SCHEDULED | COMPLETED | MISSED
+  // Version 6.43 — completion is proposed by the person who did the work and
+  // confirmed by an Owner/Admin before Billing can approve an ARO calendar
+  // draft. A send-back clears the proposal and records what still needs work.
+  completionProposedBy    String?
+  completionProposedById  String?
+  completionProposedAt    DateTime?
+  completionConfirmedBy   String?
+  completionConfirmedById String?
+  completionConfirmedAt   DateTime?
+  needsWorkNote           String?
+  needsWorkBy             String?
+  needsWorkAt             DateTime?
   // How many working days before the actual event an automatic prep date was
   // created. Null means the prep date was entered by hand. This lives here,
   // not in notes, so Notes stays human-readable and stays human-owned.
-  prepLeadDays  Int?
+  prepLeadDays            Int?
 
   // A deleted diary date waits in the deleting user's Recycle Bin until an
   // Owner or Admin reviews it. The names are snapshots for the audit story;
   // deletedById is the stable link to the user who must stop seeing the row
   // once the review is decided.
-  deletedAt    DateTime?
-  deletedBy    String?
-  deletedById  String?
-  batchId      String?
-  legalHold    Boolean         @default(false)
+  deletedAt     DateTime?
+  deletedBy     String?
+  deletedById   String?
+  batchId       String?
+  legalHold     Boolean         @default(false)
   assignedToId  String?
   assignedTo    User?           @relation("AssignedCalendarEvents", fields: [assignedToId], references: [id], onDelete: SetNull)
   departmentId  String?
@@ -497,11 +571,11 @@ model WorkMaterial {
   document   Document? @relation(fields: [documentId], references: [id], onDelete: Cascade)
 
   folderId String?
-  folder   Folder?  @relation("WorkMaterialFolder", fields: [folderId], references: [id], onDelete: Cascade)
+  folder   Folder? @relation("WorkMaterialFolder", fields: [folderId], references: [id], onDelete: Cascade)
 
   addedBy    String
   addedById  String?
-  addedAt    DateTime @default(now())
+  addedAt    DateTime  @default(now())
   note       String?
   verifiedBy String?
   verifiedAt DateTime?
@@ -557,36 +631,100 @@ model BillingRule {
 }
 
 model DraftCharge {
-  id              String         @id @default(cuid())
-  calendarEventId String?
-  calendarEvent   CalendarEvent? @relation(fields: [calendarEventId], references: [id], onDelete: SetNull)
+  id                  String               @id @default(cuid())
+  calendarEventId     String?
+  calendarEvent       CalendarEvent?       @relation(fields: [calendarEventId], references: [id], onDelete: SetNull)
   // Version 6.40 — calculator drafts stay attached to the matter and to the
   // exact cost line they came from, so approval can mirror the decision back.
-  matterId        String?
-  matter          Matter?        @relation(fields: [matterId], references: [id], onDelete: SetNull)
-  costLineId      String?        @unique
-  costLine        MatterCostLine? @relation(fields: [costLineId], references: [id], onDelete: SetNull)
-  clientId        String
-  client          Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  departmentId    String?
-  department      Department?    @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  expenseType     String
-  amount          Float
-  receiptAmount   Float?
-  source          String         @default("CALENDAR") // CALENDAR | MANUAL
-  status          String         @default("PENDING") // PENDING | APPROVED | REJECTED
-  note            String?
-  createdBy       String
-  createdById     String?
-  createdAt       DateTime       @default(now())
-  resolvedBy      String?
-  resolvedAt      DateTime?
-  postedExpenseId String?
-  postedAt        DateTime?
+  matterId            String?
+  matter              Matter?              @relation(fields: [matterId], references: [id], onDelete: SetNull)
+  costLineId          String?              @unique
+  costLine            MatterCostLine?      @relation(fields: [costLineId], references: [id], onDelete: SetNull)
+  clientId            String
+  client              Client               @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  departmentId        String?
+  department          Department?          @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  expenseType         String
+  amount              Float
+  // Version 6.42 — the immutable rule figure (ARO or billing default) captured
+  // when the draft was proposed. `amount` is the human-editable proposal; a
+  // reset writes calculatedAmount back into it and clears the adjustment trail.
+  calculatedAmount    Float?
+  receiptAmount       Float?
+  source              String               @default("CALENDAR") // ARO_CALENDAR | ARO_CALCULATOR | MANUAL
+  status              String               @default("PENDING") // PENDING | APPROVED | REJECTED
+  note                String?
+  // Version 6.42 — who last corrected the proposal and why. Null means the
+  // figure still equals the rule estimate.
+  adjustedBy          String?
+  adjustedAt          DateTime?
+  adjustmentReason    String?
+  createdBy           String
+  createdById         String?
+  createdAt           DateTime             @default(now())
+  resolvedBy          String?
+  resolvedAt          DateTime?
+  postedExpenseId     String?
+  postedAt            DateTime?
+  // Version 6.43 — deposit money applied against this charge.
+  depositApplications DepositApplication[]
 
   @@index([status])
+  @@index([calendarEventId])
   @@index([clientId])
   @@index([matterId])
+}
+
+// Version 6.43 — DEPOSITS ON ACCOUNT. A deposit is a positive ledger row; a
+// refund is stored as a negative row, so the balance is always SUM(amount) -
+// SUM(applications). Applying a deposit to a charge is a separate, audited
+// decision; approval never silently consumes client money.
+model ClientDeposit {
+  id           String               @id @default(cuid())
+  clientId     String
+  client       Client               @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  matterId     String?
+  matter       Matter?              @relation(fields: [matterId], references: [id], onDelete: SetNull)
+  amount       Float // positive = received, negative = refund
+  receivedAt   DateTime
+  method       String? // CASH | BANK | MPESA | CHEQUE | OTHER
+  reference    String?
+  notes        String?
+  createdBy    String
+  createdById  String?
+  createdAt    DateTime             @default(now())
+  // Version 6.43 — a mistyped Payment/Deposit must be correctable. Every
+  // correction keeps who touched it; the audit entry carries before -> after.
+  updatedBy    String?
+  updatedAt    DateTime             @updatedAt
+  applications DepositApplication[]
+
+  @@index([clientId, receivedAt])
+  @@index([matterId])
+}
+
+model DepositApplication {
+  id              String         @id @default(cuid())
+  depositId       String
+  deposit         ClientDeposit  @relation(fields: [depositId], references: [id], onDelete: Cascade)
+  clientExpenseId String?
+  clientExpense   ClientExpense? @relation(fields: [clientExpenseId], references: [id], onDelete: SetNull)
+  draftChargeId   String?
+  draftCharge     DraftCharge?   @relation(fields: [draftChargeId], references: [id], onDelete: SetNull)
+  amount          Float
+  appliedAt       DateTime       @default(now())
+  appliedBy       String
+  appliedById     String?
+  notes           String?
+  // Version 6.43 — unapplying restores the deposit to AVAILABLE without
+  // deleting the audit row. REVERSED rows never count toward the balance.
+  reversedAt      DateTime?
+  reversedBy      String?
+  reversalReason  String?
+
+  @@index([depositId])
+  @@index([clientExpenseId])
+  @@index([draftChargeId])
 }
 
 // Version 6.40 — the MGG matter fee estimator. This is OUR rule framework,
@@ -595,18 +733,18 @@ model DraftCharge {
 // current law. The first High Court instruction band is cited from the LSK
 // copy of L.N. 35/2014; the other rules stay at zero until verified.
 model AroRuleSet {
-  id            String      @id @default(cuid())
+  id            String             @id @default(cuid())
   name          String
   version       String
   source        String?
   effectiveFrom DateTime?
-  verified      Boolean     @default(false)
-  active        Boolean     @default(true)
+  verified      Boolean            @default(false)
+  active        Boolean            @default(true)
   approvedBy    String?
   approvedAt    DateTime?
   lastCheckedAt DateTime?
   notes         String?
-  createdAt     DateTime    @default(now())
+  createdAt     DateTime           @default(now())
   rules         AroRule[]
   feeProfiles   MatterFeeProfile[]
 
@@ -619,9 +757,9 @@ model AroRuleSet {
 // calculation (for example 0.65 for the 65% scale). fixedAmount is the band's
 // base fee and minAmount / maxAmount clamp the final result.
 model AroRule {
-  id              String          @id @default(cuid())
+  id              String           @id @default(cuid())
   ruleSetId       String
-  ruleSet         AroRuleSet      @relation(fields: [ruleSetId], references: [id], onDelete: Cascade)
+  ruleSet         AroRuleSet       @relation(fields: [ruleSetId], references: [id], onDelete: Cascade)
   code            String
   schedule        String?
   paragraph       String?
@@ -630,19 +768,19 @@ model AroRule {
   transactionType String? // LAND_SALE | MORTGAGE | LEASE | COMPANY | HIGH_COURT | SUBORDINATE | DEBT | AUCTION | GENERAL
   courtLevel      String? // HIGH_COURT | SUBORDINATE | REGISTRY | OTHER
   side            String? // PLAINTIFF | DEFENDANT | VENDOR | PURCHASER | GRANTOR | GRANTEE | ANY
-  appliesWhen     String          @default("ANY") // ANY | DEFENDED | UNDEFENDED
-  basis           String          @default("FIXED") // VALUE | VALUE_EXCESS | RENT | RENT_EXCESS | DEBT | DEBT_EXCESS | SECURITY | SECURITY_EXCESS | QUANTITY | FIXED | PROFESSIONAL_SUBTOTAL
+  appliesWhen     String           @default("ANY") // ANY | DEFENDED | UNDEFENDED
+  basis           String           @default("FIXED") // VALUE | VALUE_EXCESS | RENT | RENT_EXCESS | DEBT | DEBT_EXCESS | SECURITY | SECURITY_EXCESS | QUANTITY | FIXED | PROFESSIONAL_SUBTOTAL
   valueFrom       Float?
   valueTo         Float?
-  fixedAmount     Float           @default(0)
+  fixedAmount     Float            @default(0)
   ratePercent     Float?
   minAmount       Float?
   maxAmount       Float?
-  multiplier      Float           @default(1)
-  unit            String          @default("ITEM")
-  active          Boolean         @default(true)
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
+  multiplier      Float            @default(1)
+  unit            String           @default("ITEM")
+  active          Boolean          @default(true)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
   costLines       MatterCostLine[]
 
   @@unique([ruleSetId, code])
@@ -652,11 +790,11 @@ model AroRule {
 // Opening facts for one matter. These drive the first estimate and remain
 // editable. assumptions is a JSON string so no dedicated table is needed.
 model MatterFeeProfile {
-  id                  String            @id @default(cuid())
-  matterId            String            @unique
-  matter              Matter            @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  id                  String           @id @default(cuid())
+  matterId            String           @unique
+  matter              Matter           @relation(fields: [matterId], references: [id], onDelete: Cascade)
   ruleSetId           String?
-  ruleSet             AroRuleSet?       @relation(fields: [ruleSetId], references: [id], onDelete: SetNull)
+  ruleSet             AroRuleSet?      @relation(fields: [ruleSetId], references: [id], onDelete: SetNull)
   schedule            String?
   transactionType     String?
   courtLevel          String?
@@ -668,19 +806,19 @@ model MatterFeeProfile {
   debtAmount          Float?
   securedAmount       Float?
   termYears           Float?
-  defended            Boolean           @default(true)
-  vatApplicable       Boolean           @default(false)
+  defended            Boolean          @default(true)
+  vatApplicable       Boolean          @default(false)
   agreedFee           Float?
-  expectedAttendances Int               @default(0)
-  expectedMentions    Int               @default(0)
-  expectedHearings    Int               @default(0)
+  expectedAttendances Int              @default(0)
+  expectedMentions    Int              @default(0)
+  expectedHearings    Int              @default(0)
   assumptions         String?
   notes               String?
   createdBy           String
   createdById         String?
   updatedBy           String?
-  createdAt           DateTime          @default(now())
-  updatedAt           DateTime          @updatedAt
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
   costLines           MatterCostLine[]
 
   @@index([ruleSetId])
@@ -810,22 +948,22 @@ model ContentDeletionRequest {
 // hold story must survive the row itself being deleted. One active hold per
 // target is enforced by the API; older lifted holds stay for the audit trail.
 model LegalHold {
-  id           String    @id @default(cuid())
-  targetType   String // CLIENT | MATTER | FOLDER | DOCUMENT | CALENDAR_EVENT
-  targetId     String
-  targetLabel  String
+  id          String    @id @default(cuid())
+  targetType  String // CLIENT | MATTER | FOLDER | DOCUMENT | CALENDAR_EVENT
+  targetId    String
+  targetLabel String
   // When the hold was placed from a bin row, keep the batch link so lifting
   // the hold can clear the batch flag without guessing from a label.
-  batchId      String?
-  reason       String
-  active       Boolean   @default(true)
-  placedBy     String
-  placedById   String?
-  placedAt     DateTime  @default(now())
-  liftedBy     String?
-  liftedById   String?
-  liftedAt     DateTime?
-  liftReason   String?
+  batchId     String?
+  reason      String
+  active      Boolean   @default(true)
+  placedBy    String
+  placedById  String?
+  placedAt    DateTime  @default(now())
+  liftedBy    String?
+  liftedById  String?
+  liftedAt    DateTime?
+  liftReason  String?
 
   @@index([targetType, targetId, active])
   @@index([active])
@@ -854,26 +992,26 @@ model HolidayConfirmation {
 // on purpose: the rows carry plain ids, so a purge can never be blocked by a
 // constraint and the batch story survives even mid-delete.
 model RecycleBatch {
-  id               String    @id @default(cuid())
-  kind             String // DOCUMENT | FOLDER | CLIENT
-  label            String // what the bin row shows: the folder/document/client name
-  context          String? // where it lived, e.g. "JAMB-001 — Mombasa Port Concession Dispute"
-  deletedByName    String // who clicked delete (snapshot; audit survives account deletion)
-  deletedAt        DateTime
-  docCount         Int       @default(0) // snapshot at recycle time, for honest bin rows
-  folderCount      Int       @default(0)
+  id                String    @id @default(cuid())
+  kind              String // DOCUMENT | FOLDER | CLIENT
+  label             String // what the bin row shows: the folder/document/client name
+  context           String? // where it lived, e.g. "JAMB-001 — Mombasa Port Concession Dispute"
+  deletedByName     String // who clicked delete (snapshot; audit survives account deletion)
+  deletedAt         DateTime
+  docCount          Int       @default(0) // snapshot at recycle time, for honest bin rows
+  folderCount       Int       @default(0)
   // A calendar delete is a batch of one date plus any linked prep dates.
-  eventCount       Int       @default(0)
-  deletedById      String? // stable link to the deleting user's own bin
+  eventCount        Int       @default(0)
+  deletedById       String? // stable link to the deleting user's own bin
   // Once an Owner/Admin decides, the deleting user's bin stops offering the
   // item; the batch itself remains for oversight and the Secure Bin clock.
-  hiddenFromDeleter Boolean  @default(false)
+  hiddenFromDeleter Boolean   @default(false)
   // Next build round — a final delete first rests in the Secure Bin for
   // 60 days. Legal hold blocks both ordinary and secure purge.
-  secure           Boolean   @default(false)
-  secureReason     String?
-  legalHold        Boolean   @default(false)
-  scheduledPurgeAt DateTime?
+  secure            Boolean   @default(false)
+  secureReason      String?
+  legalHold         Boolean   @default(false)
+  scheduledPurgeAt  DateTime?
 
   @@index([deletedAt])
   @@index([secure])
@@ -886,13 +1024,18 @@ model RecycleBatch {
 //   DELETION_REQUESTED  an owner: someone asked to delete an account
 //   DELETION_RESOLVED   the requester: the owner said yes or no
 model Notification {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
-  type      String
-  message   String
-  read      Boolean  @default(false)
-  createdAt DateTime @default(now())
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  type       String
+  message    String
+  read       Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  // Version 6.43 — clickable notifications. targetType/targetId identify the
+  // originating object; actionUrl is the in-app deep link the bell follows.
+  targetType String?
+  targetId   String?
+  actionUrl  String?
 
   // Version 6.13 — the bell polls per user; the unread count filters on read.
   @@index([userId, read])

@@ -179,6 +179,8 @@ export function DriveView({
   onGrantsChanged,
   openDocumentPending,
   onUploadsComplete,
+  billingDeepLink,
+  onBillingDeepLinkHandled,
 }: {
   user: LexUser;
   users: LexUser[];
@@ -203,9 +205,14 @@ export function DriveView({
   // Version 6.15 — fired after an upload batch finishes so the parent can
   // refresh: the new documents and mirrored folders appear on the wall.
   onUploadsComplete: () => void;
+  // Version 6.43 — a notification deep link opens this client's ledger and,
+  // when an invoice id is present, the invoice desk.
+  billingDeepLink?: { clientId: string; invoiceId?: string; nonce: number } | null;
+  onBillingDeepLinkHandled?: () => void;
 }) {
   const [search, setSearch] = useState('');
   const [billingOpen, setBillingOpen] = useState(false);
+  const [billingInvoiceId, setBillingInvoiceId] = useState<string | null>(null);
 
   // ── Version 6.15 — drag-and-drop upload state ────────────────────
   // pendingDrop: a collected drop waiting for the destination dialog.
@@ -234,6 +241,21 @@ export function DriveView({
 
   // Scope helpers: which client / subfolder are we standing in?
   const { client: activeClient, folder: activeFolder, matter: activeMatter } = findStanding(clients, filter);
+
+  // A billing notification lands on the client it names. Wait for the parent's
+  // filter to point at that client, open the dialog, then tell the shell the
+  // hint has been consumed so a later re-render cannot reopen it.
+  useEffect(() => {
+    if (!billingDeepLink) return;
+    if (!activeClient || activeClient.id !== billingDeepLink.clientId) return;
+    // A notification is an external navigation event: force the dialog open
+    // once the drive has moved to the client it names. The shell clears the
+    // hint after this call, so the effect cannot fire again for the same link.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setBillingInvoiceId(billingDeepLink.invoiceId ?? null);
+    setBillingOpen(true);
+    onBillingDeepLinkHandled?.();
+  }, [billingDeepLink, activeClient, onBillingDeepLinkHandled]);
 
   // Version 6.22 — the billing-recents trail. Standing anywhere inside a
   // client's tree stamps a ClientVisit (upserted server-side, one row per
@@ -672,7 +694,7 @@ export function DriveView({
             // breadcrumb); at the top of the drive it opens the firm view
             // with the recent-clients strip and search.
             <>
-              <Button variant="outline" className="gap-2" onClick={() => setBillingOpen(true)}>
+              <Button variant="outline" className="gap-2" onClick={() => { setBillingInvoiceId(null); setBillingOpen(true); }}>
                 <CircleDollarSign className="h-4 w-4" />
                 Billing
               </Button>
@@ -680,12 +702,14 @@ export function DriveView({
                 /* Remount on each open (and when the standing client changes)
                    so its local view initializer is the reset — no effect that
                    writes state synchronously on open. */
-                key={`${billingOpen ? 'open' : 'closed'}:${activeClient?.id ?? 'firm'}`}
+                key={`${billingOpen ? 'open' : 'closed'}:${activeClient?.id ?? 'firm'}:${billingInvoiceId ?? 'none'}`}
                 userId={user.id}
+                userRole={user.role}
                 open={billingOpen}
                 onOpenChange={setBillingOpen}
                 initialClientId={activeClient?.id ?? null}
                 initialClientName={activeClient?.name ?? null}
+                initialInvoiceId={billingInvoiceId}
               />
             </>
           )}

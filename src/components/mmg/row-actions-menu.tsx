@@ -252,6 +252,7 @@ export function ClientFolderActionsMenu({
           userId={user.id}
           clientId={card.id}
           clientName={card.name}
+          userRole={user.role}
           open={billingOpen}
           onOpenChange={setBillingOpen}
         />

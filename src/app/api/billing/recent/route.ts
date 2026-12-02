@@ -16,6 +16,7 @@ import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { canSeeBilling } from '@/lib/acl';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
+import { billingScopeForUser } from '@/lib/billing-access';
 
 export async function GET(request: Request) {
   const user = await getUserFromRequest(request);
@@ -29,8 +30,13 @@ export async function GET(request: Request) {
     );
   }
 
+  const scope = await billingScopeForUser(user);
   const visits = await db.clientVisit.findMany({
-    where: { userId: user.id, client: { deletedAt: null } },
+    where: {
+      userId: user.id,
+      client: { deletedAt: null },
+      ...(scope.all ? {} : { clientId: { in: [...scope.clientIds] } }),
+    },
     orderBy: { visitedAt: 'desc' },
     take: 3,
     select: {

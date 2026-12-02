@@ -140,13 +140,21 @@ export function AddToCalendarDialog({
   };
 
   const staff = (metadata?.boot.users ?? []).filter((u) => !u.isClient);
-  const departments = Array.from(
-    new Map(
-      (metadata?.events ?? [])
-        .filter((event) => event.department)
-        .map((event) => [event.department!.id, event.department!.name] as const)
-    ).entries()
-  ).map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  // Version 6.43 - prefer the maintained department directory. Old bootstrap
+  // payloads (or an empty directory) fall back to the labels already on dates.
+  const departments = (() => {
+    const managed = (metadata?.boot.departments ?? [])
+      .filter((department) => department.active)
+      .map((department) => ({ id: department.id, name: department.name }));
+    if (managed.length > 0) return managed;
+    return Array.from(
+      new Map(
+        (metadata?.events ?? [])
+          .filter((event) => event.department)
+          .map((event) => [event.department!.id, event.department!.name] as const)
+      ).entries()
+    ).map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  })();
   const prepDateReason = kind === 'PREP' && date ? nonWorkingReasonNairobiDateKey(date) : null;
 
   const chooseCourt = (value: string) => {

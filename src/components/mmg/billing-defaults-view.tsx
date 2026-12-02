@@ -1,10 +1,10 @@
 'use client';
 
-// Version 6.41 — controlled billing defaults.
-// These are the versioned, cited rows that price a PENDING calendar draft. They
-// are NOT a billing ledger and they never post a charge: a Manager, Owner or
-// Admin still has to approve the draft in Billing. Figures stay blank/zero until
-// someone enters them from a primary source.
+// Version 6.41 — controlled billing defaults (kept for history).
+// Version 6.42 — these rows no longer price calendar drafts. The diary and the
+// matter calculator now price from the matter's ARO rule set, so this screen is
+// a historical record of the old department + event-type table. It is NOT a
+// billing ledger and it never posts a charge.
 import { useCallback, useEffect, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -136,16 +136,18 @@ export function BillingDefaultsView({ user }: { user: LexUser }) {
   return (
     <div className="mx-auto max-w-5xl space-y-5">
       <div>
-        <h2 className="text-lg font-semibold tracking-tight">Billing defaults</h2>
+        <h2 className="text-lg font-semibold tracking-tight">Billing defaults (retired)</h2>
         <p className="mt-0.5 text-sm text-muted-foreground">
-          Versioned department + event-type figures that price a draft only. A manager, owner or admin still approves every charge in Billing.
+          Historical department + event-type figures. Since v6.42, new calendar drafts and calculator lines are priced
+          from each matter&apos;s ARO rule set in Fee rules, not from this table.
         </p>
       </div>
 
       <p className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <span>
-          Enter figures only from a verified primary source. A row with no source or citation is a working skeleton, not a current-law quotation.
+          These rows are kept so past citations are not lost. They do not price anything new. Change ARO figures in Fee
+          rules instead.
         </span>
       </p>
 

@@ -67,6 +67,14 @@ export async function GET(request: Request) {
   }
 
   const fp = matter.feeProfile;
+  const ruleSetId = fp.ruleSetId;
+
+  if (!ruleSetId) {
+    return NextResponse.json(
+      { error: 'This matter has no assigned ARO rule set.' },
+      { status: 400 }
+    );
+  }
   const profile = {
     transactionType: fp.transactionType,
     courtLevel: fp.courtLevel,
@@ -102,7 +110,7 @@ export async function GET(request: Request) {
 
   // Load active ARO rules for this rule set
   const rules = await db.aroRule.findMany({
-    where: { ruleSetId: fp.ruleSetId, active: true },
+    where: { ruleSetId, active: true },
     orderBy: { id: 'asc' },
   });
 

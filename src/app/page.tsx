@@ -27,10 +27,11 @@ import { FeeRulesView } from '@/components/mmg/fee-rules-view';
 import { BillingDefaultsView } from '@/components/mmg/billing-defaults-view';
 import { HolidayConfirmationView } from '@/components/mmg/holiday-confirmation-view';
 import { CalendarView } from '@/components/mmg/calendar-view';
+import { DepartmentsView } from '@/components/mmg/departments-view';
 import { OwnerDashboardView } from '@/components/mmg/owner-dashboard-view';
 import { RecycleBinView } from '@/components/mmg/recycle-bin-view';
 import { AppSidebar, type View } from '@/components/mmg/app-sidebar';
-import type { BootstrapData, FullDocument, InviteDetails, LexUser } from '@/lib/mmg-types';
+import type { BootstrapData, FullDocument, InviteDetails, LexUser, NotificationRow } from '@/lib/mmg-types';
 import type { EditorHandoff } from '@/lib/ai-result';
 import { APP_VERSION } from '@/lib/version';
 
@@ -130,6 +131,10 @@ export default function MmgDrivePage() {
   // Version 6.28 — carries a cited review across a source-document jump.
   const [editorHandoff, setEditorHandoff] = useState<EditorHandoff | null>(null);
   const [filter, setFilter] = useState<MatterFilter | null>(null);
+  // Version 6.43 — clickable notifications: the shell follows an in-app link
+  // and hands the target to the view that owns it.
+  const [focusCalendarEventId, setFocusCalendarEventId] = useState<string | null>(null);
+  const [billingDeepLink, setBillingDeepLink] = useState<{ clientId: string; invoiceId?: string; nonce: number } | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const sessionRef = useRef<SessionUser | null>(null);
@@ -380,6 +385,42 @@ export default function MmgDrivePage() {
     return <FirstRunGate onSignedIn={handleSignedIn} invite={invite} />;
   }
 
+  // Follow a notification's in-app hint. Calendar opens the exact date; billing
+  // opens the client ledger (and the invoice desk) instead of dropping the
+  // reader at the top of the drive.
+  const openNotification = (notification: NotificationRow) => {
+    const raw = notification.actionUrl
+      ?? (notification.targetType === 'CALENDAR_EVENT' && notification.targetId
+        ? `/calendar?event=${encodeURIComponent(notification.targetId)}`
+        : null);
+    if (!raw) return;
+    let url: URL;
+    try {
+      url = new URL(raw, window.location.origin);
+    } catch {
+      return;
+    }
+    if (url.pathname === '/calendar') {
+      const eventId = url.searchParams.get('event');
+      if (eventId) setFocusCalendarEventId(eventId);
+      setView('calendar');
+      setDrawerOpen(false);
+      return;
+    }
+    if (url.pathname === '/billing') {
+      const clientId = url.searchParams.get('client');
+      if (!clientId) return;
+      setFilter({ clientId, matterId: null, folderId: null });
+      setBillingDeepLink({
+        clientId,
+        invoiceId: url.searchParams.get('invoice') ?? undefined,
+        nonce: Date.now(),
+      });
+      setView('drive');
+      setDrawerOpen(false);
+    }
+  };
+
   const sidebar = (onNavigate?: () => void) => (
     <AppSidebar
       user={currentUser}
@@ -388,6 +429,7 @@ export default function MmgDrivePage() {
       onNavigate={onNavigate}
       onSignOut={() => void handleSignOut()}
       onAppDataRefresh={() => void refresh()}
+      onOpenNotification={openNotification}
     />
   );
 
@@ -444,6 +486,8 @@ export default function MmgDrivePage() {
           ) : view === 'calendar' ? (
             <CalendarView
               user={currentUser}
+              focusEventId={focusCalendarEventId}
+              onFocusEventHandled={() => setFocusCalendarEventId(null)}
               onOpenClient={(clientId) => {
                 setFilter({ clientId, matterId: null, folderId: null });
                 setView('drive');
@@ -476,6 +520,8 @@ export default function MmgDrivePage() {
               <AccessSummary role={currentUser.role} isConfidential={false} />
               <AccessPanel currentUser={currentUser} users={users} onRoleChanged={handleRoleChanged} onUsersChanged={() => void refresh()} />
             </div>
+          ) : view === 'departments' ? (
+            <DepartmentsView user={currentUser} />
           ) : view === 'approvals' ? (
             <div className="mx-auto max-w-3xl">
               <ApprovalsInbox user={currentUser} onChanged={() => void refresh()} />
@@ -521,6 +567,8 @@ export default function MmgDrivePage() {
               onGrantsChanged={() => void refresh()}
               onUploadsComplete={() => void refresh()}
               openDocumentPending={openPending}
+              billingDeepLink={billingDeepLink}
+              onBillingDeepLinkHandled={() => setBillingDeepLink(null)}
             />
           )}
         </main>

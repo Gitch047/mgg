@@ -299,11 +299,22 @@ Billing may read calendar dates, but it must not post final charges silently.
 
 The flow is:
 
-1. event completes
-2. the app creates a **draft charge** using department plus event type
-3. an actual receipt amount overrides any default amount
-4. Manager/Owner/Admin approves the draft
-5. only then does it become a real charge
+1. an ACTUAL date is added (or later completed) on a client or matter
+2. the app resolves the matter's ARO rule set and fee profile and creates a
+   **draft charge** from the matching attendance, mention or filing rule;
+   prep dates are never billable
+3. a matter without opening fee details, a client-only date, or a rule gap
+   still creates a draft, at zero, marked **Needs pricing**
+4. a manager may correct the draft amount (with a short reason) or **reset** it
+   to the ARO estimate; the rule figure stays recorded separately
+5. a custom billing category and amount may be added by hand for work ARO and
+   the diary do not cover; it enters the same pending queue
+6. an actual receipt amount overrides the rule figure only when no human has
+   corrected it
+7. Manager/Owner/Admin approves the draft; only then does it become a real
+   charge, and a rejection posts nothing
+8. the client ledger can download a PDF statement for a chosen period; it lists
+   approved, posted charges only, never pending drafts
 
 Registry visits by clerks and departments must be handled the same way.
 

@@ -3,7 +3,10 @@
 // not by role alone. A calculation never posts a charge; it only writes lines.
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { canEditMatterFees, requireMatterFeeEdit, requireMatterRead } from '@/lib/matter-access';
+import { canSeeBilling } from '@/lib/acl';
+import { billingScopeForUser, canSeeMatterBilling } from '@/lib/billing-access';
+import { chargeStage } from '@/lib/billing-stage';
+import { canEditMatterFees, requireMatterFeeEdit, requireMatterRead, type MatterAccessUser } from '@/lib/matter-access';
 import { writeAudit } from '@/lib/server-audit';
 import { calculateMatterEstimate, roundKES } from '@/lib/aro-fees';
 
@@ -24,8 +27,102 @@ function intOrZero(value: unknown): number {
   return Math.max(0, Math.round(parsed));
 }
 
-async function payload(matterId: string, canEdit: boolean) {
-  const [profile, lines, ruleSets] = await Promise.all([
+// Version 6.43 — the matter fee screen could see the estimate but not what the
+// diary had already proposed or what client money was held. This compact
+// summary is read-only and respect the same billing scope as the ledger.
+async function matterBillingSummary(matterId: string, user: MatterAccessUser) {
+  if (!canSeeBilling(user.role)) return null;
+  const scope = await billingScopeForUser(user);
+  if (!canSeeMatterBilling(scope, matterId)) return null;
+
+  const matter = await db.matter.findUnique({ where: { id: matterId }, select: { clientId: true } });
+  if (!matter) return null;
+
+  const [drafts, expenses, deposits, invoiceCount] = await Promise.all([
+    db.draftCharge.findMany({
+      where: { matterId, status: 'PENDING' },
+      select: {
+        amount: true,
+        status: true,
+        source: true,
+        createdAt: true,
+        calendarEvent: {
+          select: { date: true, status: true, completionProposedAt: true, completionConfirmedAt: true },
+        },
+      },
+    }),
+    db.clientExpense.findMany({
+      where: { matterId },
+      select: {
+        amount: true,
+        invoiceId: true,
+        depositApplications: { where: { reversedAt: null }, select: { amount: true } },
+      },
+    }),
+    db.clientDeposit.findMany({
+      where: { clientId: matter.clientId },
+      select: {
+        amount: true,
+        matterId: true,
+        applications: { where: { reversedAt: null }, select: { amount: true } },
+      },
+    }),
+    db.invoice.count({ where: { matterId } }),
+  ]);
+
+  const stages = {
+    forecast: 0,
+    overdueForecast: 0,
+    awaitingConfirmation: 0,
+    readyToApprove: 0,
+    manualProposal: 0,
+  };
+  for (const draft of drafts) {
+    const stage = chargeStage(draft);
+    if (stage === 'FORECAST') stages.forecast += draft.amount;
+    else if (stage === 'OVERDUE_FORECAST') stages.overdueForecast += draft.amount;
+    else if (stage === 'AWAITING_CONFIRMATION') stages.awaitingConfirmation += draft.amount;
+    else if (stage === 'READY_TO_APPROVE') stages.readyToApprove += draft.amount;
+    else if (stage === 'MANUAL_PROPOSAL') stages.manualProposal += draft.amount;
+  }
+
+  let posted = 0;
+  let unbilled = 0;
+  let depositApplied = 0;
+  for (const expense of expenses) {
+    const applied = expense.depositApplications.reduce((sum, row) => sum + row.amount, 0);
+    posted += expense.amount;
+    depositApplied += applied;
+    if (expense.invoiceId === null) unbilled += Math.max(0, expense.amount - applied);
+  }
+
+  let depositsOnMatter = 0;
+  let depositsOnAccount = 0;
+  for (const deposit of deposits) {
+    const applied = deposit.applications.reduce((sum, row) => sum + row.amount, 0);
+    const available = deposit.amount - applied;
+    if (deposit.matterId === matterId) depositsOnMatter += available;
+    else if (deposit.matterId === null) depositsOnAccount += available;
+  }
+
+  return {
+    forecast: roundKES(stages.forecast),
+    overdueForecast: roundKES(stages.overdueForecast),
+    awaitingConfirmation: roundKES(stages.awaitingConfirmation),
+    readyToApprove: roundKES(stages.readyToApprove),
+    manualProposal: roundKES(stages.manualProposal),
+    posted: roundKES(posted),
+    unbilled: roundKES(unbilled),
+    depositApplied: roundKES(depositApplied),
+    amountDue: roundKES(posted - depositApplied),
+    depositsOnMatter: roundKES(depositsOnMatter),
+    depositsOnAccount: roundKES(depositsOnAccount),
+    invoiceCount,
+  };
+}
+
+async function payload(matterId: string, canEdit: boolean, user: MatterAccessUser) {
+  const [profile, lines, ruleSets, billing] = await Promise.all([
     db.matterFeeProfile.findUnique({ where: { matterId }, include: { ruleSet: { select: { id: true, name: true, version: true, verified: true, source: true } } } }),
     db.matterCostLine.findMany({
       where: { matterId },
@@ -33,6 +130,7 @@ async function payload(matterId: string, canEdit: boolean) {
       include: { rule: { select: { id: true, code: true, label: true, schedule: true, paragraph: true } }, draftCharge: { select: { id: true, status: true } } },
     }),
     db.aroRuleSet.findMany({ orderBy: [{ active: 'desc' }, { createdAt: 'desc' }], include: { rules: { orderBy: { code: 'asc' } } } }),
+    matterBillingSummary(matterId, user),
   ]);
   // Show the same rule set the generator uses, even before the profile saves
   // an explicit choice. Without this the header can say "No rule set selected"
@@ -55,6 +153,9 @@ async function payload(matterId: string, canEdit: boolean) {
     lines,
     ruleSets,
     ruleSet,
+    // Version 6.43 — what the diary and Billing already propose or hold for
+    // this matter. Null when the role/scope may not see money.
+    billing,
     totals: {
       professional: roundKES(professional),
       disbursements: roundKES(disbursements),
@@ -68,7 +169,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   const { id } = await ctx.params;
   const access = await requireMatterRead(request, id);
   if (access.error) return access.error;
-  return NextResponse.json(await payload(id, await canEditMatterFees(access.user, id)));
+  return NextResponse.json(await payload(id, await canEditMatterFees(access.user, id), access.user));
 }
 
 export async function PATCH(request: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -119,7 +220,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     access.matter.name,
     `Opening fee details saved for ${access.matter.reference}`
   );
-  return NextResponse.json(await payload(id, true));
+  return NextResponse.json(await payload(id, true, access.user));
 }
 
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -271,5 +372,5 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     access.matter.name,
     `${estimate.lines.length} provisional lines from ${ruleSet.name} v${ruleSet.version} (${ruleSet.verified ? 'verified' : 'unverified'})`
   );
-  return NextResponse.json({ ...(await payload(id, true)), warnings: estimate.warnings, ruleSet });
+  return NextResponse.json({ ...(await payload(id, true, access.user)), warnings: estimate.warnings, ruleSet });
 }

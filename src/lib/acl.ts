@@ -130,7 +130,20 @@ export const canPermanentlyDelete = (userRole: number): boolean => userRole === 
 // Curating which magistrate/judge has which hearing URL is management work.
 export const canManageCourtDirectory = (userRole: number): boolean => userRole >= MANAGER;
 // Billing stays a proposal until a human with billing rights says yes.
+// Version 6.43 — Managers still approve, but only on matters they can see.
 export const canApproveDraftCharge = (userRole: number): boolean => userRole >= MANAGER;
+// The firm-wide money picture is Owner/Admin territory. A Manager sees the
+// billing for their responsible/granted matters, never every client's ledger.
+export const canSeeFirmBilling = (userRole: number): boolean => userRole >= OWNER;
+// Completion is proposed by the person who did the work; an Owner/Admin
+// confirms it before an ARO calendar draft can be approved.
+export const canConfirmCalendarCompletion = (userRole: number): boolean => userRole >= OWNER;
+// Departments are a firm directory, not a per-date free-text field.
+export const canManageDepartments = (userRole: number): boolean => userRole >= OWNER;
+// Version 6.43 — client money is a compliance ledger. Recording, correcting,
+// applying or unapplying a Payment/Deposit is Owner/Admin work; managers see
+// the balance on matters inside their billing scope.
+export const canManageDeposits = (userRole: number): boolean => userRole >= OWNER;
 
 // ── Version 6.40: MATTER ACCESS + FEE ESTIMATOR ─────────────────────────────
 // Managers are partners in this build, so Manager, Owner and Admin keep the
@@ -143,9 +156,10 @@ export const canSeeAllMatters = (userRole: number): boolean => userRole >= MANAG
 // server applies the grant part; this helper is the role floor only.
 export const canEditFeeCalculations = (userRole: number): boolean => userRole >= MANAGER;
 
-// Versioned ARO rule sets are legal-reference data. Only management may add,
-// edit or retire them; everyone with matter access may read the citations.
-export const canManageAroRules = (userRole: number): boolean => userRole >= MANAGER;
+// Versioned ARO rule sets are legal-reference data. Version 6.43 — the
+// calculator and rule-set editor are Owner/Admin only. Managers still see the
+// ARO figures that price their drafts, but not the rule-maintenance screen.
+export const canManageAroRules = (userRole: number): boolean => userRole >= OWNER;
 
 // Version 6.41 — billing defaults are another controlled reference table.
 // Managers are partners in this build, so they may maintain them along with

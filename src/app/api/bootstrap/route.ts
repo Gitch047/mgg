@@ -42,7 +42,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Not signed in.' }, { status: 401 });
   }
 
-  const [users, clients, audit] = await Promise.all([
+  const [users, clients, audit, departments] = await Promise.all([
     db.user.findMany({ orderBy: { createdAt: 'asc' } }),
     db.client.findMany({
       // Version 6.18 — a client card in the Recycle Bin leaves the wall:
@@ -100,6 +100,7 @@ export async function GET(request: Request) {
     canSeeBilling(currentUser.role)
       ? db.auditEntry.findMany({ orderBy: { createdAt: 'desc' }, take: 50 })
       : Promise.resolve([]),
+    db.department.findMany({ orderBy: [{ active: 'desc' }, { name: 'asc' }] }),
   ]);
 
   // Grants payload: managers/owners administer shares, so they get the full
@@ -400,6 +401,12 @@ export async function GET(request: Request) {
     users: safeUsers,
     clients: visibleClients,
     audit: safeAudit,
+    departments: departments.map((department) => ({
+      id: department.id,
+      name: department.name,
+      active: department.active,
+      createdAt: department.createdAt.toISOString(),
+    })),
     currentUser: safeUsers.find((u) => u.id === currentUser.id) ?? null,
     grants,
     notifications,

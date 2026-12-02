@@ -36,6 +36,8 @@ import { db } from '@/lib/db';
 import { canComment, canSeeBilling } from '@/lib/acl';
 import { canAccessClientSpace } from '@/lib/matter-access';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
+import { billingScopeForUser, canSeeClientBilling } from '@/lib/billing-access';
+import { chargeStage } from '@/lib/billing-stage';
 import { writeAudit } from '@/lib/server-audit';
 
 export const EXPENSE_TYPES = ['COURT_FILING', 'LAND_REGISTRY', 'ADMINISTRATIVE', 'TRAVEL', 'OTHER'] as const;
@@ -75,10 +77,57 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
 
   const client = await loadLiveClient(id);
   if (!client) return NextResponse.json({ error: 'Client not found' }, { status: 404 });
+  const scope = await billingScopeForUser(user);
+  if (!canSeeClientBilling(scope, id)) {
+    return NextResponse.json({ error: 'This client is outside your billing scope.' }, { status: 403 });
+  }
 
-  const [entries, expenses] = await Promise.all([
+  const [entries, expenses, deposits, invoices, drafts, matters] = await Promise.all([
     db.timeEntry.findMany({ where: { clientId: id }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
-    db.clientExpense.findMany({ where: { clientId: id }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
+    db.clientExpense.findMany({
+      where: { clientId: id },
+      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+      include: {
+        matter: { select: { id: true, reference: true, name: true } },
+        invoice: { select: { id: true, number: true, createdAt: true, status: true } },
+        depositApplications: {
+          where: { reversedAt: null },
+          include: { deposit: { select: { id: true, receivedAt: true, reference: true, amount: true, method: true } } },
+          orderBy: { appliedAt: 'asc' },
+        },
+      },
+    }),
+    db.clientDeposit.findMany({
+      where: { clientId: id },
+      orderBy: [{ receivedAt: 'desc' }, { createdAt: 'desc' }],
+      include: {
+        matter: { select: { id: true, reference: true, name: true } },
+        applications: {
+          include: {
+            clientExpense: { select: { id: true, description: true, type: true, date: true } },
+          },
+          orderBy: { appliedAt: 'asc' },
+        },
+      },
+    }),
+    db.invoice.findMany({ where: { clientId: id }, orderBy: { createdAt: 'desc' } }),
+    db.draftCharge.findMany({
+      where: { clientId: id },
+      select: {
+        id: true,
+        status: true,
+        source: true,
+        amount: true,
+        calendarEvent: {
+          select: { date: true, status: true, completionProposedAt: true, completionConfirmedAt: true },
+        },
+      },
+    }),
+    db.matter.findMany({
+      where: { clientId: id },
+      orderBy: { reference: 'asc' },
+      select: { id: true, reference: true, name: true },
+    }),
   ]);
 
   // Fees honor the snapshot: an entry bills at the rate of the day it was
@@ -87,6 +136,127 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   // the math stays honest either way.
   const fees = entries.reduce((sum, e) => sum + e.hours * (e.rateAtEntry ?? client.hourlyRate ?? 0), 0);
   const costs = expenses.reduce((sum, e) => sum + e.amount, 0);
+
+  // Version 6.43 — a deposit balance is SUM(amount) minus LIVE applications.
+  // Reversed rows stay in the ledger for audit but never reduce the balance.
+  const depositRows = deposits.map((deposit) => {
+    const applied = money(
+      deposit.applications.filter((application) => application.reversedAt === null).reduce((sum, application) => sum + application.amount, 0)
+    );
+    return {
+      id: deposit.id,
+      clientId: deposit.clientId,
+      matterId: deposit.matterId,
+      matter: deposit.matter,
+      amount: money(deposit.amount),
+      receivedAt: deposit.receivedAt.toISOString(),
+      method: deposit.method,
+      reference: deposit.reference,
+      notes: deposit.notes,
+      createdBy: deposit.createdBy,
+      createdById: deposit.createdById,
+      createdAt: deposit.createdAt.toISOString(),
+      updatedBy: deposit.updatedBy,
+      updatedAt: deposit.updatedAt.toISOString(),
+      applied,
+      available: money(deposit.amount - applied),
+      applications: deposit.applications.map((application) => ({
+        id: application.id,
+        depositId: application.depositId,
+        clientExpenseId: application.clientExpenseId,
+        amount: application.amount,
+        appliedAt: application.appliedAt.toISOString(),
+        appliedBy: application.appliedBy,
+        appliedById: application.appliedById,
+        notes: application.notes,
+        reversedAt: application.reversedAt?.toISOString() ?? null,
+        reversedBy: application.reversedBy,
+        reversalReason: application.reversalReason,
+        clientExpense: application.clientExpense
+          ? {
+              id: application.clientExpense.id,
+              description: application.clientExpense.description,
+              type: application.clientExpense.type,
+              date: application.clientExpense.date.toISOString(),
+            }
+          : null,
+      })),
+    };
+  });
+
+  const expenseRows = expenses.map((expense) => {
+    const depositApplied = money(
+      expense.depositApplications.reduce((sum, application) => sum + application.amount, 0)
+    );
+    return {
+      id: expense.id,
+      date: expense.date.toISOString(),
+      type: expense.type,
+      description: expense.description,
+      amount: expense.amount,
+      matterId: expense.matterId,
+      matter: expense.matter,
+      addedBy: expense.addedBy,
+      addedById: expense.addedById,
+      createdAt: expense.createdAt.toISOString(),
+      invoiceId: expense.invoiceId,
+      invoiceNumber: expense.invoice?.number ?? null,
+      invoicedAt: expense.invoice?.createdAt.toISOString() ?? null,
+      invoiceStatus: expense.invoice?.status ?? null,
+      depositApplied,
+      balance: money(expense.amount - depositApplied),
+      depositApplications: expense.depositApplications.map((application) => ({
+        id: application.id,
+        depositId: application.depositId,
+        amount: application.amount,
+        appliedAt: application.appliedAt.toISOString(),
+        appliedBy: application.appliedBy,
+        appliedById: application.appliedById,
+        notes: application.notes,
+        reversedAt: null,
+        reversedBy: null,
+        reversalReason: null,
+        deposit: {
+          id: application.deposit.id,
+          receivedAt: application.deposit.receivedAt.toISOString(),
+          reference: application.deposit.reference,
+          amount: application.deposit.amount,
+          method: application.deposit.method,
+        },
+      })),
+    };
+  });
+
+  const depositAvailable = money(
+    depositRows.reduce((sum, deposit) => sum + deposit.available, 0)
+  );
+  const depositApplied = money(depositRows.reduce((sum, deposit) => sum + deposit.applied, 0));
+
+  // Stage summary — derived, never stored, so Billing, the diary and the PDF
+  // documents can never disagree about whether a figure is forecast or posted.
+  const draftSummary = {
+    forecast: 0,
+    overdueForecast: 0,
+    awaitingConfirmation: 0,
+    readyToApprove: 0,
+    manualProposal: 0,
+    notBillable: 0,
+    posted: 0,
+  };
+  for (const draft of drafts) {
+    const stage = chargeStage(draft);
+    if (stage === 'FORECAST') draftSummary.forecast += draft.amount;
+    else if (stage === 'OVERDUE_FORECAST') draftSummary.overdueForecast += draft.amount;
+    else if (stage === 'AWAITING_CONFIRMATION') draftSummary.awaitingConfirmation += draft.amount;
+    else if (stage === 'READY_TO_APPROVE') draftSummary.readyToApprove += draft.amount;
+    else if (stage === 'MANUAL_PROPOSAL') draftSummary.manualProposal += draft.amount;
+    else if (stage === 'NOT_BILLABLE') draftSummary.notBillable += draft.amount;
+    else draftSummary.posted += draft.amount;
+  }
+
+  const unbilled = expenseRows.filter((expense) => expense.invoiceId === null);
+  const postedCharges = expenseRows.filter((expense) => expense.invoiceId !== null || expense.balance > 0);
+  const total = money(fees + costs);
 
   return NextResponse.json({
     client: { id: client.id, name: client.name, hourlyRate: client.hourlyRate },
@@ -100,17 +270,43 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
       loggedById: e.loggedById,
       createdAt: e.createdAt.toISOString(),
     })),
-    expenses: expenses.map((e) => ({
-      id: e.id,
-      date: e.date.toISOString(),
-      type: e.type,
-      description: e.description,
-      amount: e.amount,
-      addedBy: e.addedBy,
-      addedById: e.addedById,
-      createdAt: e.createdAt.toISOString(),
+    expenses: expenseRows,
+    deposits: depositRows,
+    invoices: invoices.map((invoice) => ({
+      id: invoice.id,
+      number: invoice.number,
+      from: invoice.from.toISOString(),
+      to: invoice.to.toISOString(),
+      totalFees: invoice.totalFees,
+      totalCosts: invoice.totalCosts,
+      depositApplied: invoice.depositApplied,
+      amountDue: invoice.amountDue,
+      status: invoice.status,
+      createdAt: invoice.createdAt.toISOString(),
+      createdBy: invoice.createdBy,
+      sentAt: invoice.sentAt?.toISOString() ?? null,
+      sentBy: invoice.sentBy,
     })),
-    totals: { hours: money(entries.reduce((s, e) => s + e.hours, 0)), fees: money(fees), costs: money(costs), total: money(fees + costs) },
+    matters,
+    draftSummary,
+    unbilled: {
+      count: unbilled.length,
+      amount: money(unbilled.reduce((sum, expense) => sum + expense.balance, 0)),
+    },
+    postedCharges: {
+      count: postedCharges.length,
+      amount: money(postedCharges.reduce((sum, expense) => sum + expense.amount, 0)),
+      balance: money(postedCharges.reduce((sum, expense) => sum + expense.balance, 0)),
+    },
+    totals: {
+      hours: money(entries.reduce((s, e) => s + e.hours, 0)),
+      fees: money(fees),
+      costs: money(costs),
+      total,
+      depositAvailable,
+      depositApplied,
+      amountDue: money(total - depositApplied),
+    },
   });
 }
 
@@ -130,6 +326,10 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
 
   const client = await loadLiveClient(id);
   if (!client) return NextResponse.json({ error: 'Client not found' }, { status: 404 });
+  const scope = await billingScopeForUser(user);
+  if (!canSeeClientBilling(scope, id)) {
+    return NextResponse.json({ error: 'This client is outside your billing scope.' }, { status: 403 });
+  }
 
   const body = await request.json().catch(() => null);
   // null clears the rate; a number must be a sane positive amount.
@@ -169,6 +369,12 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   // in that client. Managers and up are drive-wide and pass this gate too.
   if (!(await canAccessClientSpace(user, id))) {
     return NextResponse.json({ error: 'You do not have access to this client’s matters.' }, { status: 403 });
+  }
+  if (canSeeBilling(user.role)) {
+    const scope = await billingScopeForUser(user);
+    if (!canSeeClientBilling(scope, id)) {
+      return NextResponse.json({ error: 'This client is outside your billing scope.' }, { status: 403 });
+    }
   }
 
   const body = await request.json().catch(() => null);
@@ -275,6 +481,12 @@ export async function DELETE(request: Request, ctx: { params: Promise<{ id: stri
   if (!(await canAccessClientSpace(user, id))) {
     return NextResponse.json({ error: 'You do not have access to this client’s matters.' }, { status: 403 });
   }
+  if (canSeeBilling(user.role)) {
+    const scope = await billingScopeForUser(user);
+    if (!canSeeClientBilling(scope, id)) {
+      return NextResponse.json({ error: 'This client is outside your billing scope.' }, { status: 403 });
+    }
+  }
 
   const url = new URL(request.url);
   const kind = url.searchParams.get('kind');
@@ -323,6 +535,12 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
   if (!client) return NextResponse.json({ error: 'Client not found' }, { status: 404 });
   if (!(await canAccessClientSpace(user, id))) {
     return NextResponse.json({ error: 'You do not have access to this client’s matters.' }, { status: 403 });
+  }
+  if (canSeeBilling(user.role)) {
+    const scope = await billingScopeForUser(user);
+    if (!canSeeClientBilling(scope, id)) {
+      return NextResponse.json({ error: 'This client is outside your billing scope.' }, { status: 403 });
+    }
   }
 
   const body = await request.json().catch(() => null);

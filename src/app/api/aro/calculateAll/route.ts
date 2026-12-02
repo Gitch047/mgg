@@ -3,6 +3,7 @@ import { getUserFromRequest } from '@/lib/server-auth';
 import { visibleMatterIdsForUser } from '@/lib/matter-access';
 import { calculateMatterEstimate } from '@/lib/aro-fees';
 import { db } from '@/lib/db';
+import { type EstimateResult } from '@/lib/aro-fees';
 
 // GET /api/aro/calculateAll – returns ARO estimates for all matters the user can see
 export async function GET(request: Request) {
@@ -46,7 +47,14 @@ export async function GET(request: Request) {
     },
   });
 
-  const results = [];
+  const results: Array<{
+    matterId: string;
+    matterName: string;
+    clientId: string;
+    clientName: string;
+    estimate: EstimateResult;
+  }> = [];
+
   for (const matter of matters) {
     if (!matter.feeProfile || !matter.feeProfile.ruleSetId) {
       results.push({
@@ -64,6 +72,12 @@ export async function GET(request: Request) {
     }
 
     const fp = matter.feeProfile;
+    const ruleSetId = fp.ruleSetId;
+
+    if (!ruleSetId) {
+      continue;
+    }
+
     const profile = {
       transactionType: fp.transactionType,
       courtLevel: fp.courtLevel,
@@ -83,7 +97,7 @@ export async function GET(request: Request) {
 
     // Load active ARO rules for this rule set
     const rules = await db.aroRule.findMany({
-      where: { ruleSetId: fp.ruleSetId, active: true },
+      where: { ruleSetId, active: true },
       orderBy: { id: 'asc' },
     });
 

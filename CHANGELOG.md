@@ -6,6 +6,38 @@ lives in `CHANGES-GOOGLE-AUTH-AND-SETUP.md`.
 
 ---
 
+## 2026-12-01 — ARO prices the diary, and Billing becomes a review desk
+
+- **One pricing engine.** Calendar dates now price from the matter's ARO rule
+  set instead of the retired flat `BillingRule` defaults. A completed or newly
+  added ACTUAL date resolves its matter and fee profile, matches an
+  attendance / mention / filing rule, and lands in Billing as a PENDING draft.
+  Prep dates are never billed. A client-only date, a matter without opening fee
+  details, or a rule gap lands as a zero draft marked **Needs pricing** so a
+  human can fill it in rather than guessing.
+- **Drafts are editable — with a trail.** `DraftCharge` now keeps the immutable
+  `calculatedAmount` beside the editable `amount`. A manager can correct the
+  figure (a short reason is required) or press **Reset to ARO** to restore the
+  rule estimate. The correction records who changed it, when and why.
+- **Approve once, post once.** Approval still posts exactly one `ClientExpense`.
+  An actual receipt now overrides the rule figure only when no human has
+  corrected it, whether that correction happened in Billing or on the
+  calculator line. Rejecting a draft posts nothing.
+- **Custom billing items.** **Add billing item** in Billing adds a category ARO
+  and the diary never covered (preset bucket or a custom label) with its own
+  amount. It enters the same PENDING approval gate.
+- **PDF client statement.** The client ledger now downloads a period statement
+  listing approved, posted hours and disbursements, with totals and a statement
+  reference. Pending drafts are deliberately excluded.
+- **Completion is an action.** The calendar detail view now has a Status control
+  (Scheduled / Completed / Missed), so the date that makes a draft due can be
+  marked without leaving the diary. Binning a date withdraws its open draft.
+- **Verification.** `npx tsc --noEmit` and `npx eslint` passed on every changed
+  file; the dependency-free PDF writer was smoke-tested with pdf.js (including
+  multi-page output) and `prisma db push` applied the new nullable columns.
+
+---
+
 ## 2026-11-30 — ARO figures checked and Google Slides notes fixed
 
 - **ARO answer recorded.** The ARO does set out figures, but not all of them are

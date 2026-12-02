@@ -21,6 +21,7 @@ import {
 import { writeAudit } from '@/lib/server-audit';
 import { notifyOwners, notifyUser } from '@/lib/notify';
 import { isCalendarEventType } from '@/lib/event-types';
+import { syncCalendarDraft } from '@/lib/billing-pricing';
 import {
   addDaysToNairobiDateKey,
   combineNairobiDateTime,
@@ -506,6 +507,36 @@ export async function POST(request: Request) {
       prepEvent.title,
       `Automatic prep date ${prepDateKey}, ${leadDays} day(s) before "${title}" — ${prepWorkingDayNote(rawPrepDateKey, prepDateKey)}`
     );
+  }
+
+  // Billing proposes immediately: an ACTUAL date with a client gets ONE pending
+  // draft, priced from its matter's ARO rules. Prep dates are skipped. The
+  // draft is never posted here — a manager approves it in Billing. A pricing
+  // hiccup must never stop the diary from saving, so it is isolated.
+  try {
+    const billingSync = await syncCalendarDraft({ event, user });
+    if (billingSync?.created) {
+      await writeAudit(
+        user.name,
+        user.role,
+        'DRAFT_CHARGE_CREATED',
+        title,
+        `Pending draft ${billingSync.draftId}: ${billingSync.priced.expenseType} KES ${billingSync.priced.calculatedAmount} (${
+          billingSync.priced.pricedBy === 'ARO'
+            ? `ARO ${billingSync.priced.ruleSetName ?? 'rule set'}${billingSync.priced.citation ? ` · ${billingSync.priced.citation}` : ''}`
+            : billingSync.priced.warning ?? 'no ARO match — needs a human figure'
+        })`
+      );
+    }
+  } catch (err) {
+    // Keep a trail without failing the save. Audit failures must not rethrow.
+    await writeAudit(
+      user.name,
+      user.role,
+      'DRAFT_CHARGE_PRICE_FAILED',
+      title,
+      `Could not price this date from ARO: ${err instanceof Error ? err.message : 'unknown error'}`
+    ).catch(() => undefined);
   }
 
   const detail = [

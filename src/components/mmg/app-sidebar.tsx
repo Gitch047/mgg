@@ -9,15 +9,15 @@
 // the SAME component in a Sheet (see page.tsx) and closes the drawer when a
 // pick lands.
 import { Button } from '@/components/ui/button';
-import { Calculator, CalendarCheck, CalendarDays, ClipboardCheck, Coins, Scale, ShieldQuestion, UserCog, LayoutDashboard, History, Trash2 } from 'lucide-react';
-import { canManageAccess, canManageAroRules, canManageBillingDefaults, canManageHolidayConfirmation, canSeeBilling, canApproveDeletions, canComment, canSeeMasterCalendar } from '@/lib/acl';
+import { Calculator, CalendarDays, Building2, ClipboardCheck, Coins, Scale, ShieldQuestion, UserCog, LayoutDashboard, History, Trash2 } from 'lucide-react';
+import { canManageAccess, canManageAroRules, canManageBillingDefaults, canManageDepartments, canSeeBilling, canApproveDeletions, canComment, canSeeMasterCalendar } from '@/lib/acl';
 import { AccountMenu } from '@/components/mmg/account-menu';
 import { NotificationsBell } from '@/components/mmg/notifications-bell';
-import type { LexUser } from '@/lib/mmg-types';
+import type { LexUser, NotificationRow } from '@/lib/mmg-types';
 import { cn } from '@/lib/utils';
 import { APP_VERSION } from '@/lib/version';
 
-export type View = 'drive' | 'calendar' | 'owner-dashboard' | 'editor' | 'access' | 'fee-rules' | 'billing-defaults' | 'holiday-check' | 'approvals' | 'audit' | 'recycle';
+export type View = 'drive' | 'calendar' | 'owner-dashboard' | 'editor' | 'access' | 'departments' | 'fee-rules' | 'billing-defaults' | 'holiday-check' | 'approvals' | 'audit' | 'recycle';
 
 export function AppSidebar({
   user,
@@ -26,6 +26,7 @@ export function AppSidebar({
   onNavigate,
   onSignOut,
   onAppDataRefresh,
+  onOpenNotification,
 }: {
   user: LexUser;
   view: View;
@@ -34,6 +35,7 @@ export function AppSidebar({
   onNavigate?: () => void;
   onSignOut: () => void;
   onAppDataRefresh?: () => void;
+  onOpenNotification?: (notification: NotificationRow) => void;
 }) {
   // LexUser is a plain type import; keep the prop name honest for the reader.
   const navItems: { key: View; label: string; icon: typeof LayoutDashboard; show: boolean }[] = [
@@ -45,10 +47,11 @@ export function AppSidebar({
     // binned dates; final deletion still sits with Owner/Admin.
     { key: 'recycle', label: 'Recycle Bin', icon: Trash2, show: canComment(user.role) },
     { key: 'access', label: 'Access', icon: UserCog, show: canManageAccess(user.role) },
+    { key: 'departments', label: 'Departments', icon: Building2, show: canManageDepartments(user.role) },
     // Version 6.40 — the controlled ARO rule tables are a management decision.
     // Managers are partners here; owners and admin keep the same oversight.
     { key: 'fee-rules', label: 'Fee rules', icon: Calculator, show: canManageAroRules(user.role) },
-    { key: 'billing-defaults', label: 'Billing defaults', icon: Coins, show: canManageBillingDefaults(user.role) },
+    { key: 'billing-defaults', label: 'Legacy billing defaults', icon: Coins, show: canManageBillingDefaults(user.role) },
     // { key: 'holiday-check', label: 'Idd / Eid check', icon: CalendarCheck, show: canManageHolidayConfirmation(user.role) },
     { key: 'approvals', label: 'Approvals', icon: ShieldQuestion, show: canApproveDeletions(user.role) },
     { key: 'audit', label: 'Audit Log', icon: History, show: canSeeBilling(user.role) },
@@ -97,7 +100,7 @@ export function AppSidebar({
 
       {/* Bottom: bell + account */}
       <div className="mt-auto flex items-center gap-1 border-t px-2 py-2">
-        <NotificationsBell user={user} onOpenAppData={onAppDataRefresh} />
+        <NotificationsBell user={user} onOpenAppData={onAppDataRefresh} onOpenNotification={onOpenNotification} />
         <div className="min-w-0 flex-1">
           <AccountMenu user={user} onSignOut={onSignOut} />
         </div>

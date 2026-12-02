@@ -4,7 +4,7 @@
 // but no longer decides who you are; the server's cookie check does.
 // Error bodies convert into a typed MmgApiError the UI can toast with a
 // plain-language message.
-import type { BootstrapData, FullDocument, LexUser, AuditRow, DeletionRequestRow, ContentDeletionRequestRow, CalendarEventRow, MatterFactRow, DocumentPersonRow, ClientBillingData, BillingSummaryData, ClientExpenseRow, RecentBillingClientsData, CalendarEventKind, CalendarEventStatus, CourtDirectoryRow, CourtHearingLinkRow, OwnerDashboardData, DraftChargeRow, DraftChargeStatus, MatterFeesData, AroRuleSetRow, AroRuleRow, MatterCostLineRow, BillingRuleSetRow, HolidayConfirmationRow, LegalHoldRow } from '@/lib/mmg-types';
+import type { BootstrapData, FullDocument, LexUser, AuditRow, DeletionRequestRow, ContentDeletionRequestRow, CalendarEventRow, MatterFactRow, DocumentPersonRow, ClientBillingData, BillingSummaryData, ClientExpenseRow, RecentBillingClientsData, CalendarEventKind, CalendarEventStatus, CourtDirectoryRow, CourtHearingLinkRow, OwnerDashboardData, DraftChargeRow, DraftChargeStatus, MatterFeesData, AroRuleSetRow, AroRuleRow, MatterCostLineRow, BillingRuleSetRow, HolidayConfirmationRow, LegalHoldRow, ClientDepositRow, InvoiceRow, DepartmentRow } from '@/lib/mmg-types';
 import type { CalendarEventType } from '@/lib/event-types';
 
 export class MmgApiError extends Error {
@@ -377,6 +377,9 @@ export interface PatchCalendarEventInput {
   mismatchNote?: string | null;
   /** 'NOT_NEEDED' with a reason, or 'NONE'/'ADDED' to clear the mark. */
   workMaterialStatus?: 'NONE' | 'ADDED' | 'NOT_NEEDED' | 'CHECKED';
+  /** Version 6.43 — assignee proposes; Owner/Admin confirms or sends back. */
+  completionAction?: 'PROPOSE' | 'CONFIRM' | 'SEND_BACK';
+  needsWorkNote?: string | null;
   notNeededReason?: string | null;
   /** Manager+ verification of the material currently on the event. */
   verifyWorkMaterial?: boolean;
@@ -500,21 +503,77 @@ export function fetchOwnerDashboard(
 
 export function fetchDraftCharges(
   userId: string,
-  filters?: { status?: DraftChargeStatus; clientId?: string }
+  filters?: { status?: DraftChargeStatus; clientId?: string; matterId?: string }
 ): Promise<{ charges: DraftChargeRow[] }> {
   const params = new URLSearchParams();
   if (filters?.status) params.set('status', filters.status);
   if (filters?.clientId) params.set('clientId', filters.clientId);
+  if (filters?.matterId) params.set('matterId', filters.matterId);
   const query = params.toString();
   return mmgFetch(userId, query ? `/api/billing/draft-charges?${query}` : '/api/billing/draft-charges');
 }
 
-export function patchDraftCharge(
-  userId: string,
-  body: { id: string; action: 'APPROVE' | 'REJECT'; receiptAmount?: number | null; note?: string | null }
-): Promise<{ charge: DraftChargeRow }> {
+export type DraftChargePatch =
+  | { id: string; action: 'APPROVE' | 'REJECT'; receiptAmount?: number | null; note?: string | null }
+  | { id: string; action: 'UPDATE'; amount?: number; expenseType?: string; note?: string | null; reason?: string; receiptAmount?: number | null }
+  | { id: string; action: 'RESET' };
+
+export function patchDraftCharge(userId: string, body: DraftChargePatch): Promise<{ charge: DraftChargeRow }> {
   return mmgFetch(userId, '/api/billing/draft-charges', { method: 'PATCH', body: JSON.stringify(body) });
 }
+
+// Version 6.42 — add a billing category ARO/calendar never covered. It becomes
+// a PENDING draft, so it still needs manager approval before it is charged.
+export function createDraftCharge(
+  userId: string,
+  body: { clientId: string; matterId?: string | null; expenseType: string; amount: number; note?: string | null }
+): Promise<{ charge: DraftChargeRow }> {
+  return mmgFetch(userId, '/api/billing/draft-charges', { method: 'POST', body: JSON.stringify(body) });
+}
+
+async function downloadBillingPdf(path: string, fallbackName: string): Promise<void> {
+  const res = await fetch(path);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({ error: `Request failed (${res.status})` }));
+    throw new MmgApiError(res.status, body.error ?? 'Could not build the document.');
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get('content-disposition') ?? '';
+  const match = /filename="?([^"]+)"?/.exec(disposition);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = match?.[1] ?? fallbackName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+// Downloads the posted-ledger statement for one client as a PDF.
+export async function downloadClientStatement(
+  _userId: string,
+  clientId: string,
+  range?: { from?: string; to?: string }
+): Promise<void> {
+  const params = new URLSearchParams({ clientId });
+  if (range?.from) params.set('from', range.from);
+  if (range?.to) params.set('to', range.to);
+  await downloadBillingPdf(`/api/billing/statement?${params.toString()}`, 'MGG-statement.pdf');
+}
+
+export async function downloadClientProposal(_userId: string, clientId: string): Promise<void> {
+  await downloadBillingPdf(`/api/billing/proposal?clientId=${encodeURIComponent(clientId)}`, 'MGG-proposal.pdf');
+}
+
+export async function downloadInvoicePdf(_userId: string, invoiceId: string): Promise<void> {
+  await downloadBillingPdf(`/api/billing/invoices/${encodeURIComponent(invoiceId)}`, 'MGG-invoice.pdf');
+}
+
+export async function downloadDepositReceipt(_userId: string, depositId: string): Promise<void> {
+  await downloadBillingPdf(`/api/billing/deposit-receipt?depositId=${encodeURIComponent(depositId)}`, 'MGG-deposit-receipt.pdf');
+}
+
 
 // ── Version 6.40 — the MGG matter fee estimator ──────────────────────────────
 export function fetchMatterFees(userId: string, matterId: string): Promise<MatterFeesData> {
@@ -1139,6 +1198,111 @@ export function editBillingEntry(
 
 export function fetchBillingSummary(userId: string): Promise<BillingSummaryData> {
   return mmgFetch(userId, '/api/billing');
+}
+
+// ── Version 6.43 — Payment/Deposit ledger and explicit applications ──────────
+export type DepositInput = {
+  amount: number;
+  receivedAt: string;
+  method?: string | null;
+  reference?: string | null;
+  notes?: string | null;
+  matterId?: string | null;
+  kind?: 'deposit' | 'refund';
+};
+
+export function createClientDeposit(
+  userId: string,
+  clientId: string,
+  body: DepositInput
+): Promise<{ deposit: ClientDepositRow }> {
+  return mmgFetch(userId, `/api/clients/${clientId}/deposits`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function correctClientDeposit(
+  userId: string,
+  clientId: string,
+  depositId: string,
+  body: Partial<DepositInput>
+): Promise<{ deposit: ClientDepositRow; changed: boolean }> {
+  return mmgFetch(userId, `/api/clients/${clientId}/deposits`, {
+    method: 'PATCH',
+    body: JSON.stringify({ depositId, ...body }),
+  });
+}
+
+export function deleteClientDeposit(userId: string, clientId: string, depositId: string): Promise<{ ok: boolean }> {
+  return mmgFetch(userId, `/api/clients/${clientId}/deposits?depositId=${encodeURIComponent(depositId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function applyDeposit(
+  userId: string,
+  body: { depositId: string; clientExpenseId: string; amount: number; notes?: string | null }
+): Promise<{ application: { id: string } }> {
+  return mmgFetch(userId, '/api/billing/deposits/apply', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function unapplyDeposit(
+  userId: string,
+  applicationId: string,
+  reason?: string | null
+): Promise<{ application: { id: string } }> {
+  return mmgFetch(userId, '/api/billing/deposits/apply', {
+    method: 'PATCH',
+    body: JSON.stringify({ applicationId, reason }),
+  });
+}
+
+// ── Version 6.43 — invoices ──────────────────────────────────────────────────
+export function fetchClientInvoices(
+  userId: string,
+  clientId: string
+): Promise<{ invoices: InvoiceRow[] }> {
+  return mmgFetch(userId, `/api/clients/${clientId}/invoices`);
+}
+
+export function createInvoice(
+  userId: string,
+  clientId: string,
+  body: { from: string; to: string; matterId?: string | null; notes?: string | null }
+): Promise<{ invoice: InvoiceRow }> {
+  return mmgFetch(userId, `/api/clients/${clientId}/invoices`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function patchInvoice(
+  userId: string,
+  invoiceId: string,
+  action: 'SEND' | 'CANCEL'
+): Promise<{ invoice: InvoiceRow }> {
+  return mmgFetch(userId, `/api/billing/invoices/${invoiceId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ action }),
+  });
+}
+
+// ── Version 6.43 — department directory ─────────────────────────────────────
+export function fetchDepartments(userId: string): Promise<{ departments: DepartmentRow[] }> {
+  return mmgFetch(userId, '/api/departments');
+}
+
+export function createDepartment(userId: string, name: string): Promise<{ department: DepartmentRow }> {
+  return mmgFetch(userId, '/api/departments', { method: 'POST', body: JSON.stringify({ name }) });
+}
+
+export function patchDepartment(
+  userId: string,
+  body: { id: string; name?: string; active?: boolean }
+): Promise<{ department: DepartmentRow; changed?: boolean }> {
+  return mmgFetch(userId, '/api/departments', { method: 'PATCH', body: JSON.stringify(body) });
+}
+
+export function deleteDepartment(
+  userId: string,
+  id: string
+): Promise<{ ok: boolean; archived: boolean; message?: string }> {
+  return mmgFetch(userId, `/api/departments?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 // v6.22 — the billing dialog's "Recent clients" strip: the three client

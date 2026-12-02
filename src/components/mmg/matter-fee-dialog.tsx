@@ -18,7 +18,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { BookOpen, Calculator, Info, Loader2, Plus, Send, Trash2 } from 'lucide-react';
+import { BookOpen, Calculator, Coins, Info, Loader2, Plus, Send, Trash2, Wallet } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   addMatterCostLine,
@@ -445,6 +445,72 @@ export function MatterFeeDialog({
                   {data.warnings?.map((warning) => <li key={warning}>{warning}</li>)}
                 </ul>
               </div>
+            )}
+
+            {/* Version 6.43 — the estimate is not the only money on a matter.
+                The diary's ARO forecasts, posted charges and money held are
+                shown here as a read-only cross-check; Billing stays the desk
+                where a person corrects, applies or refunds. */}
+            {data.billing && (
+              <Card className="border-emerald-200 bg-emerald-50/50">
+                <CardContent className="space-y-2 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Coins className="h-4 w-4 text-emerald-700" />
+                    <h3 className="text-sm font-semibold text-emerald-950">Forecast, posted and client money</h3>
+                    <Badge variant="outline" className="border-emerald-300 bg-white text-[10px] text-emerald-900">
+                      Read-only here
+                    </Badge>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                    <div className="rounded bg-white/70 p-2 text-sky-900">
+                      <p className="text-[10px] font-medium">Forecast — scheduled</p>
+                      <p className="mt-0.5 font-semibold tabular-nums">{money(data.billing.forecast)}</p>
+                    </div>
+                    <div className="rounded bg-white/70 p-2 text-amber-900">
+                      <p className="text-[10px] font-medium">Overdue forecast</p>
+                      <p className="mt-0.5 font-semibold tabular-nums">{money(data.billing.overdueForecast)}</p>
+                    </div>
+                    <div className="rounded bg-white/70 p-2 text-amber-900">
+                      <p className="text-[10px] font-medium">Incurred — awaiting confirmation</p>
+                      <p className="mt-0.5 font-semibold tabular-nums">{money(data.billing.awaitingConfirmation)}</p>
+                    </div>
+                    <div className="rounded bg-white/70 p-2 text-emerald-900">
+                      <p className="text-[10px] font-medium">Incurred — ready to approve</p>
+                      <p className="mt-0.5 font-semibold tabular-nums">{money(data.billing.readyToApprove)}</p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                    <div className="rounded bg-white/70 p-2">
+                      <p className="text-[10px] font-medium text-muted-foreground">Posted charges</p>
+                      <p className="mt-0.5 font-semibold tabular-nums">{money(data.billing.posted)}</p>
+                    </div>
+                    <div className="rounded bg-white/70 p-2">
+                      <p className="text-[10px] font-medium text-muted-foreground">Unbilled posted</p>
+                      <p className="mt-0.5 font-semibold tabular-nums">{money(data.billing.unbilled)}</p>
+                    </div>
+                    <div className="rounded bg-white/70 p-2">
+                      <p className="text-[10px] font-medium text-muted-foreground">Amount due after deposits</p>
+                      <p className="mt-0.5 font-semibold tabular-nums">{money(data.billing.amountDue)}</p>
+                    </div>
+                    <div className="rounded bg-white/70 p-2">
+                      <p className="text-[10px] font-medium text-muted-foreground">Invoices</p>
+                      <p className="mt-0.5 font-semibold tabular-nums">{data.billing.invoiceCount}</p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 rounded bg-white/70 px-2 py-1.5 text-[11px] text-emerald-950">
+                    <span className="flex items-center gap-1">
+                      <Wallet className="h-3.5 w-3.5" />
+                      On this matter: <strong>{money(data.billing.depositsOnMatter)}</strong>
+                    </span>
+                    <span>
+                      Client on account: <strong>{money(data.billing.depositsOnAccount)}</strong>
+                    </span>
+                    <span className="text-emerald-800">
+                      Deposits are applied explicitly in Billing; nothing is netted automatically.
+                    </span>
+                  </div>
+                </CardContent>
+              </Card>
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-accent/40 p-3">

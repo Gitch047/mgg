@@ -29,6 +29,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         clientId: access.matter.clientId,
         expenseType: line.expenseType || 'OTHER',
         amount: line.amount,
+        calculatedAmount: line.calculatedAmount,
         source: 'ARO_CALCULATOR',
         status: 'PENDING',
         note: `${line.label}${line.citation ? ` — ${line.citation}` : ''} · ${access.matter.reference}`,

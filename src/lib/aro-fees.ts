@@ -111,6 +111,11 @@ function ruleIsInScope(rule: FeeRuleInput, profile: FeeProfileInput): boolean {
   return true;
 }
 
+/** Public alias — the calendar pricing bridge needs the same scope test. */
+export function aroRuleInScope(rule: FeeRuleInput, profile: FeeProfileInput): boolean {
+  return ruleIsInScope(rule, profile);
+}
+
 function measureForBasis(rule: FeeRuleInput, profile: FeeProfileInput, professionalSubtotal: number): number {
   switch (rule.basis) {
     case 'VALUE':
@@ -173,8 +178,13 @@ function citation(rule: FeeRuleInput): string {
 
 /** Work out one rule's unit and total. `professionalSubtotal` is the first-pass
  *  instruction-fee total used by getting-up and VAT rules. */
-function ruleAmount(rule: FeeRuleInput, profile: FeeProfileInput, professionalSubtotal: number) {
-  const quantity = Math.max(0, quantityForRule(rule, profile));
+export function calculateRuleCharge(
+  rule: FeeRuleInput,
+  profile: FeeProfileInput,
+  options: { quantity?: number; professionalSubtotal?: number } = {}
+) {
+  const quantity = Math.max(0, options.quantity ?? quantityForRule(rule, profile));
+  const professionalSubtotal = options.professionalSubtotal ?? 0;
   const measure = measureForBasis(rule, profile, professionalSubtotal);
   let perUnit: number;
 
@@ -195,13 +205,27 @@ function ruleAmount(rule: FeeRuleInput, profile: FeeProfileInput, professionalSu
 
   const multiplier = isNumber(rule.multiplier) && rule.multiplier >= 0 ? rule.multiplier : 1;
   const unitAmount = roundKES(perUnit * multiplier);
-  return { quantity, unitAmount, calculatedAmount: roundKES(unitAmount * quantity) };
+  return {
+    quantity,
+    unitAmount,
+    calculatedAmount: roundKES(unitAmount * quantity),
+    citation: citation(rule),
+  };
+}
+
+function ruleAmount(rule: FeeRuleInput, profile: FeeProfileInput, professionalSubtotal: number) {
+  return calculateRuleCharge(rule, profile, { professionalSubtotal });
 }
 
 function expenseTypeFor(rule: FeeRuleInput): string {
   if (rule.category === 'FILING') return 'COURT_FILING';
   if (rule.category === 'DISBURSEMENT') return 'OTHER';
   return 'OTHER';
+}
+
+/** Public alias — calendar drafts use the same expense buckets as the calculator. */
+export function expenseTypeForRule(rule: FeeRuleInput): string {
+  return expenseTypeFor(rule);
 }
 
 /**
@@ -215,8 +239,8 @@ function expenseTypeFor(rule: FeeRuleInput): string {
  */
 export async function calculateMatterFees(
   profile: FeeProfileInput & { matterId?: string },
-  events: { id: string; type: string; title: string; startAt: string }[],
-  matterType: string,
+  _events: { id: string; type: string; title: string; startAt: string }[],
+  _matterType: string,
 ): Promise<EstimateResult> {
   // Load the rule set linked to the matter.
   const feeProfile = await db.matterFeeProfile.findUnique({
@@ -232,9 +256,19 @@ export async function calculateMatterFees(
     };
   }
 
+ // A fee profile may not yet have an assigned rule set.
+if (!feeProfile.ruleSetId) {
+  return calculateMatterEstimate(profile, [], {
+    ruleSetVerified: false,
+  });
+}
+
   // Load all active ARO rules for the rule set.
   const rules = await db.aroRule.findMany({
-    where: { ruleSetId: feeProfile.ruleSetId, active: true },
+    where: {
+      ruleSetId: feeProfile.ruleSetId,
+      active: true,
+    },
     orderBy: { id: 'asc' },
   });
 

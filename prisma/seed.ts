@@ -112,10 +112,22 @@ async function main() {
   // One shared demo password for the six evaluation accounts (mgg1234).
   const demoPasswordHash = hashPassword('mgg1234');
 
-  const [litigation, conveyancing] = await Promise.all([
-    prisma.department.create({ data: { name: 'Litigation' } }),
-    prisma.department.create({ data: { name: 'Conveyancing' } }),
-  ]);
+  // Version 6.43 — the seven-department firm directory. These are maintained
+  // through the Department management dialog; the seed only establishes them.
+  const departmentNames = [
+    'Litigation',
+    'Conveyancing',
+    'Corporate & Commercial',
+    'Employment & Labour',
+    'Family',
+    'Criminal',
+    'Land & Environment',
+  ];
+  const departments = await Promise.all(
+    departmentNames.map((name) => prisma.department.create({ data: { name } }))
+  );
+  const litigation = departments.find((department) => department.name === 'Litigation')!;
+  const conveyancing = departments.find((department) => department.name === 'Conveyancing')!;
 
   // Only `nova` is referenced again below. ADMIN is provisioned through /setup
   // or ADMIN_SEED_EMAIL/ADMIN_SEED_PASSWORD so a reseed never invents one.

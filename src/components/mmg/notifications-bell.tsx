@@ -41,6 +41,16 @@ const TYPE_ICONS: Record<string, typeof Bell> = {
   CALENDAR_DELETE_RESOLVED: CalendarDays,
   WORK_MATERIAL_ADDED: FileText,
   WORK_MATERIAL_VERIFIED: CheckCircle2,
+  WORK_MATERIAL_NOT_NEEDED: FileText,
+  WORK_MATERIAL_MISSING: CalendarClock,
+  WORK_MATERIAL_CHALLENGED: ShieldQuestion,
+  CALENDAR_CHANGED: CalendarDays,
+  CALENDAR_COMPLETION_PROPOSED: CheckCircle2,
+  CALENDAR_COMPLETION_CONFIRMED: CheckCircle2,
+  CALENDAR_COMPLETION_SENT_BACK: CalendarClock,
+  INVOICE_ISSUED: Receipt,
+  INVOICE_SENT: Receipt,
+  INVOICE_CANCELLED: Receipt,
   OWNER_DAILY_SUMMARY: Sun,
   DRAFT_CHARGE_CREATED: Receipt,
   DRAFT_CHARGE_RESOLVED: CircleDollarSign,
@@ -61,6 +71,16 @@ const TYPE_LABELS: Record<string, string> = {
   CALENDAR_DELETE_RESOLVED: 'Deleted date decided',
   WORK_MATERIAL_ADDED: 'Work material added',
   WORK_MATERIAL_VERIFIED: 'Work material checked',
+  WORK_MATERIAL_NOT_NEEDED: 'Work material not needed',
+  WORK_MATERIAL_MISSING: 'Work material missing',
+  WORK_MATERIAL_CHALLENGED: 'Not-needed mark challenged',
+  CALENDAR_CHANGED: 'Calendar date changed',
+  CALENDAR_COMPLETION_PROPOSED: 'Completion needs confirmation',
+  CALENDAR_COMPLETION_CONFIRMED: 'Completion confirmed',
+  CALENDAR_COMPLETION_SENT_BACK: 'Sent back for more work',
+  INVOICE_ISSUED: 'Invoice issued',
+  INVOICE_SENT: 'Invoice sent',
+  INVOICE_CANCELLED: 'Invoice cancelled',
   OWNER_DAILY_SUMMARY: 'Owner daily summary',
   DRAFT_CHARGE_CREATED: 'Draft charge proposed',
   DRAFT_CHARGE_RESOLVED: 'Draft charge decided',
@@ -72,10 +92,13 @@ const TYPE_LABELS: Record<string, string> = {
 export function NotificationsBell({
   user,
   onOpenAppData,
+  onOpenNotification,
 }: {
   user: LexUser;
   // Called when the popover opens so the shell can re-sync (role changes).
   onOpenAppData?: () => void;
+  // Version 6.43 — follow a row's actionUrl/target fields into the app.
+  onOpenNotification?: (notification: NotificationRow) => void;
 }) {
   const [rows, setRows] = useState<NotificationRow[]>([]);
   const [unread, setUnread] = useState(0);
@@ -118,6 +141,22 @@ export function NotificationsBell({
     }
   };
 
+  const openRow = async (notification: NotificationRow) => {
+    if (!notification.read) {
+      try {
+        await markNotificationsRead(user.id, notification.id);
+        setRows((current) => current.map((row) => (row.id === notification.id ? { ...row, read: true } : row)));
+        setUnread((current) => Math.max(0, current - 1));
+      } catch {
+        // Opening the target still matters more than the read receipt.
+      }
+    }
+    if (notification.actionUrl || (notification.targetType && notification.targetId)) {
+      setOpen(false);
+      onOpenNotification?.(notification);
+    }
+  };
+
   return (
     <Popover
       open={open}
@@ -155,17 +194,29 @@ export function NotificationsBell({
             <ul className="divide-y">
               {rows.map((n) => {
                 const Icon = TYPE_ICONS[n.type] ?? Bell;
+                const clickable = Boolean(n.actionUrl || (n.targetType && n.targetId));
                 return (
-                  <li key={n.id} className={cn('flex gap-2.5 px-3 py-2.5', !n.read && 'bg-accent/40')}>
-                    <Icon className={cn('mt-0.5 h-4 w-4 shrink-0', !n.read ? 'text-primary' : 'text-muted-foreground')} />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm leading-snug">{n.message}</p>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        {TYPE_LABELS[n.type] ? <>{TYPE_LABELS[n.type]} · </> : null}
-                        {formatDistanceToNow(new Date(n.createdAt), { addSuffix: true })}
-                      </p>
-                    </div>
-                    {!n.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" aria-hidden />}
+                  <li key={n.id} className={cn(!n.read && 'bg-accent/40')}>
+                    <button
+                      type="button"
+                      disabled={!clickable}
+                      onClick={() => void openRow(n)}
+                      className={cn(
+                        'flex w-full gap-2.5 px-3 py-2.5 text-left',
+                        clickable ? 'hover:bg-accent/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring' : 'cursor-default'
+                      )}
+                    >
+                      <Icon className={cn('mt-0.5 h-4 w-4 shrink-0', !n.read ? 'text-primary' : 'text-muted-foreground')} />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm leading-snug">{n.message}</p>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          {TYPE_LABELS[n.type] ? <>{TYPE_LABELS[n.type]} · </> : null}
+                          {formatDistanceToNow(new Date(n.createdAt), { addSuffix: true })}
+                          {clickable ? ' · open' : ''}
+                        </p>
+                      </div>
+                      {!n.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" aria-hidden />}
+                    </button>
                   </li>
                 );
               })}

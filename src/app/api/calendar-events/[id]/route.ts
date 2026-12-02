@@ -11,7 +11,9 @@ import type { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import {
   canComment,
+  canConfirmCalendarCompletion,
   canManageAccess,
+  canSeeBilling,
   canSeeMasterCalendar,
   canSeeMarkedDocument,
   canVerifyWorkMaterial,
@@ -19,9 +21,10 @@ import {
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
 import { canAccessCalendarEvent } from '@/lib/matter-access';
 import { writeAudit } from '@/lib/server-audit';
-import { notifyGroupAndActor, notifyOwners, notifyUser } from '@/lib/notify';
+import { notifyActor, notifyGroupAndActor, notifyOwners, notifyUser } from '@/lib/notify';
 import { stampRows } from '@/lib/recycle';
 import { isCalendarEventType } from '@/lib/event-types';
+import { syncCalendarDraft } from '@/lib/billing-pricing';
 import {
   addDaysToNairobiDateKey,
   formatNairobiDate,
@@ -44,7 +47,13 @@ const OWN_FIELDS = new Set([
   'workMaterialStatus',
   'notNeededReason',
   'refreshMeetingUrl',
+  // Completion is proposed by the person who did the work. The route still
+  // checks that only an Owner/Admin can confirm or send it back.
+  'completionAction',
+  'needsWorkNote',
 ]);
+
+const COMPLETION_ACTIONS = ['PROPOSE', 'CONFIRM', 'SEND_BACK'] as const;
 
 const EVENT_INCLUDE = {
   client: { select: { id: true, name: true } },
@@ -82,6 +91,23 @@ const EVENT_INCLUDE = {
     },
   },
   parentEvent: { select: { id: true, title: true, date: true, kind: true } },
+  // Version 6.43 — the date shows which ARO trigger priced it and lets a
+  // manager correct the figure in Billing. Money is stripped for lower roles.
+  draftCharges: {
+    orderBy: { createdAt: 'asc' as const },
+    select: {
+      id: true,
+      status: true,
+      source: true,
+      amount: true,
+      calculatedAmount: true,
+      expenseType: true,
+      note: true,
+      adjustedAt: true,
+      adjustmentReason: true,
+      createdAt: true,
+    },
+  },
   prepEvents: {
     select: { id: true, title: true, date: true, kind: true, status: true, notes: true, prepLeadDays: true, assignedToId: true },
     orderBy: { date: 'asc' as const },
@@ -162,6 +188,8 @@ async function toClientEvent(event: IncludedEvent, userRole: number, userId: str
     // Notes stay human text; prepLeadDays carries the automatic/manual fact.
     // Only the assignee id is private here.
     prepEvents: event.prepEvents.map(({ assignedToId: _assignedToId, ...rest }) => rest),
+    // The ARO figure is money: show it only to a role that may see billing.
+    ...(canSeeBilling(userRole) ? { draftCharges: event.draftCharges } : {}),
     meetingUrl: master || event.assignedToId === userId || granted ? event.meetingUrl : null,
     workMaterials: event.workMaterials.filter(
       (material) =>
@@ -313,11 +341,109 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     }
   }
 
+  let completionAction: (typeof COMPLETION_ACTIONS)[number] | null = null;
+
   if (body.status !== undefined) {
     if (!oneOf(body.status, EVENT_STATUSES)) return NextResponse.json({ error: 'Unknown calendar status.' }, { status: 400 });
     if (body.status !== event.status) {
       data.status = body.status;
       note('status', event.status, body.status);
+    }
+  }
+
+  // A plain status change into COMPLETED still proposes rather than silently
+  // confirming: the confirmation key always belongs to a later Owner/Admin
+  // action. Leaving COMPLETED clears the whole completion record.
+  if (!completionAction && data.status !== undefined && data.status !== event.status) {
+    if (data.status === 'COMPLETED') {
+      data.completionProposedBy = user.name;
+      data.completionProposedById = user.id;
+      data.completionProposedAt = new Date();
+      data.completionConfirmedBy = null;
+      data.completionConfirmedById = null;
+      data.completionConfirmedAt = null;
+      data.needsWorkNote = null;
+      data.needsWorkBy = null;
+      data.needsWorkAt = null;
+    } else if (event.status === 'COMPLETED') {
+      data.completionProposedBy = null;
+      data.completionProposedById = null;
+      data.completionProposedAt = null;
+      data.completionConfirmedBy = null;
+      data.completionConfirmedById = null;
+      data.completionConfirmedAt = null;
+    }
+  }
+
+  // Version 6.43 — completion is a two-key decision. The assignee proposes;
+  // an Owner/Admin confirms, or sends it back with a note for more work. Only
+  // a confirmed completion makes an ARO draft approvable in Billing.
+  if (body.completionAction !== undefined) {
+    if (!oneOf(body.completionAction, COMPLETION_ACTIONS)) {
+      return NextResponse.json({ error: 'Choose PROPOSE, CONFIRM or SEND_BACK.' }, { status: 400 });
+    }
+    completionAction = body.completionAction;
+    if (completionAction === 'PROPOSE') {
+      if (!isAssigned && !management) {
+        return NextResponse.json({ error: 'Only the assigned user or a manager can propose completion.' }, { status: 403 });
+      }
+      if (event.completionConfirmedAt) {
+        return NextResponse.json(
+          { error: 'Completion is already confirmed. Reopen the date as scheduled first if it needs more work.' },
+          { status: 409 }
+        );
+      }
+      if (event.status === 'MISSED') {
+        return NextResponse.json({ error: 'A missed date cannot be proposed as completed. Reopen it as scheduled first.' }, { status: 409 });
+      }
+      data.status = 'COMPLETED';
+      data.completionProposedBy = user.name;
+      data.completionProposedById = user.id;
+      data.completionProposedAt = new Date();
+      data.completionConfirmedBy = null;
+      data.completionConfirmedById = null;
+      data.completionConfirmedAt = null;
+      data.needsWorkNote = null;
+      data.needsWorkBy = null;
+      data.needsWorkAt = null;
+      note('completion', event.completionConfirmedAt ? 'confirmed' : 'not proposed', 'proposed for Owner/Admin confirmation');
+    } else {
+      if (!canConfirmCalendarCompletion(user.role)) {
+        return NextResponse.json(
+          { error: `Only an Owner or Admin can ${completionAction === 'CONFIRM' ? 'confirm' : 'send back'} completion. Your access level is ${humanRole(user.role)}.` },
+          { status: 403 }
+        );
+      }
+      if (completionAction === 'CONFIRM') {
+        const effectiveStatus = data.status ?? event.status;
+        if (effectiveStatus !== 'COMPLETED') {
+          return NextResponse.json({ error: 'Mark the date completed before confirming its completion.' }, { status: 409 });
+        }
+        data.completionConfirmedBy = user.name;
+        data.completionConfirmedById = user.id;
+        data.completionConfirmedAt = new Date();
+        data.needsWorkNote = null;
+        data.needsWorkBy = null;
+        data.needsWorkAt = null;
+        note('completion', event.completionProposedAt ? `proposed by ${event.completionProposedBy ?? 'assignee'}` : 'not proposed', `confirmed by ${user.name}`);
+      } else {
+        const reason = text(body.needsWorkNote);
+        if (!reason) {
+          return NextResponse.json({ error: 'Say what still needs work before sending the date back.' }, { status: 400 });
+        }
+        data.status = 'SCHEDULED';
+        data.completionProposedBy = null;
+        data.completionProposedById = null;
+        data.completionProposedAt = null;
+        data.completionConfirmedBy = null;
+        data.completionConfirmedById = null;
+        data.completionConfirmedAt = null;
+        data.needsWorkNote = reason;
+        data.needsWorkBy = user.name;
+        data.needsWorkAt = new Date();
+        note('completion', event.status, `sent back by ${user.name}`);
+        note('needs work', 'none', reason);
+      }
     }
   }
 
@@ -527,6 +653,77 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     changes.join(' · ')
   );
 
+  const calendarTarget = {
+    targetType: 'CALENDAR_EVENT',
+    targetId: updated.id,
+    actionUrl: `/calendar?event=${updated.id}`,
+  };
+  if (completionAction === 'PROPOSE') {
+    await writeAudit(
+      user.name,
+      user.role,
+      'CALENDAR_COMPLETION_PROPOSED',
+      updated.title,
+      `${user.name} proposed completion. An Owner/Admin must confirm it before the ARO charge can be approved.`
+    );
+    await notifyGroupAndActor(
+      `${user.name} proposed "${updated.title}" as completed. Confirm or send it back with a note in the calendar.`,
+      'CALENDAR_COMPLETION_PROPOSED',
+      user.id,
+      `You proposed "${updated.title}" as completed. It waits for an Owner/Admin to confirm.`,
+      'owners',
+      user.id,
+      calendarTarget
+    );
+  } else if (completionAction === 'CONFIRM') {
+    await writeAudit(
+      user.name,
+      user.role,
+      'CALENDAR_COMPLETION_CONFIRMED',
+      updated.title,
+      `Completion confirmed by ${user.name}. The ARO charge can now be approved in Billing.`
+    );
+    const recipient = updated.assignedToId ?? (await db.user.findFirst({ where: { name: updated.createdBy }, select: { id: true } }))?.id;
+    if (recipient && recipient !== user.id) {
+      await notifyUser(
+        recipient,
+        `Your completion of "${updated.title}" was confirmed by ${user.name}. Its ARO charge can now be approved in Billing.`,
+        'CALENDAR_COMPLETION_CONFIRMED',
+        calendarTarget
+      );
+    }
+    await notifyActor(
+      user.id,
+      `You confirmed "${updated.title}" as completed. Its ARO charge can now be approved in Billing.`,
+      'CALENDAR_COMPLETION_CONFIRMED',
+      calendarTarget
+    );
+  } else if (completionAction === 'SEND_BACK') {
+    const reason = text(body.needsWorkNote) ?? 'More work is needed.';
+    await writeAudit(
+      user.name,
+      user.role,
+      'CALENDAR_COMPLETION_SENT_BACK',
+      updated.title,
+      `Sent back by ${user.name}: ${reason}`
+    );
+    const recipient = updated.assignedToId ?? (await db.user.findFirst({ where: { name: updated.createdBy }, select: { id: true } }))?.id;
+    if (recipient && recipient !== user.id) {
+      await notifyUser(
+        recipient,
+        `"${updated.title}" was sent back by ${user.name}: ${reason}`,
+        'CALENDAR_COMPLETION_SENT_BACK',
+        calendarTarget
+      );
+    }
+    await notifyActor(
+      user.id,
+      `You sent "${updated.title}" back for more work: ${reason}`,
+      'CALENDAR_COMPLETION_SENT_BACK',
+      calendarTarget
+    );
+  }
+
   if (data.workMaterialStatus === 'NOT_NEEDED' && event.workMaterialStatus !== 'NOT_NEEDED') {
     await writeAudit(
       user.name,
@@ -557,60 +754,35 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     }
   }
 
-  // Billing is a proposal first: one pending draft per completed event, priced
-  // by the department + event-type rule when one exists (otherwise KES 0 /
-  // OTHER until a human fills in the receipt).
-  const clientForCharge =
-    updated.clientId ?? updated.folder?.matter.client.id ?? updated.document?.matter.client.id ?? null;
-  if (completedNow && clientForCharge) {
-    const existingDraft = await db.draftCharge.findFirst({ where: { calendarEventId: updated.id } });
-    if (!existingDraft) {
-      // Version 6.41 — price from the ACTIVE cited rule set only. The old flat
-      // BillingRule rows stay in the database for history; they never silently
-      // price a new draft. Department exact match wins over the firm-wide row.
-      const eventType = isCalendarEventType(updated.eventType) ? updated.eventType : 'OTHER';
-      const activeSet = await db.billingRuleSet.findFirst({
-        where: { active: true },
-        select: { id: true, name: true, version: true, source: true },
-        orderBy: { createdAt: 'desc' },
-      });
-      const rules = activeSet
-        ? await db.billingRule.findMany({
-            where: {
-              ruleSetId: activeSet.id,
-              active: true,
-              eventType,
-              OR: [{ departmentId: updated.departmentId }, { departmentId: null }],
-            },
-          })
-        : [];
-      const rule =
-        rules.find((candidate) => candidate.departmentId && candidate.departmentId === updated.departmentId) ??
-        rules.find((candidate) => candidate.departmentId === null) ??
-        null;
-      const citation = rule?.citation ?? activeSet?.source ?? null;
-      const draft = await db.draftCharge.create({
-        data: {
-          calendarEventId: updated.id,
-          clientId: clientForCharge,
-          departmentId: updated.departmentId,
-          expenseType: rule?.expenseType ?? 'OTHER',
-          amount: rule?.defaultAmount ?? 0,
-          source: 'CALENDAR',
-          status: 'PENDING',
-          note: `Draft from "${updated.title}" (${eventType})${activeSet ? ` · ${activeSet.name} v${activeSet.version}` : ''}${citation ? ` · ${citation}` : ''}`,
-          createdBy: user.name,
-          createdById: user.id,
-        },
-      });
+  // Billing is a proposal first. Every ACTUAL date owns ONE pending draft,
+  // priced from the matter's ARO rules (v6.42). Completion does not change that
+  // rule — it is simply the moment the figure becomes due — and a prep date is
+  // never billable. Approval still happens in the Billing dialog. Pricing is
+  // isolated so a billing error can never fail the calendar update itself.
+  try {
+    const billingSync = await syncCalendarDraft({ event: updated, user });
+    if (billingSync?.created) {
       await writeAudit(
         user.name,
         user.role,
         'DRAFT_CHARGE_CREATED',
         updated.title,
-        `Pending draft ${draft.id}: ${draft.expenseType} KES ${draft.amount} (${rule ? `billing default${citation ? ` · ${citation}` : ''}` : activeSet ? 'no matching default — zero' : 'no active default set — zero'})`
+        `Pending draft ${billingSync.draftId}: ${billingSync.priced.expenseType} KES ${billingSync.priced.calculatedAmount} (${
+          billingSync.priced.pricedBy === 'ARO'
+            ? `ARO ${billingSync.priced.ruleSetName ?? 'rule set'}${billingSync.priced.citation ? ` · ${billingSync.priced.citation}` : ''}`
+            : billingSync.priced.warning ?? 'no ARO match — needs a human figure'
+        })`
       );
     }
+  } catch (err) {
+    // Keep a trail without failing the save. Audit failures must not rethrow.
+    await writeAudit(
+      user.name,
+      user.role,
+      'DRAFT_CHARGE_PRICE_FAILED',
+      updated.title,
+      `Could not price this date from ARO: ${err instanceof Error ? err.message : 'unknown error'}`
+    ).catch(() => undefined);
   }
 
   const noMaterial = updated.requiresWorkMaterial && updated.workMaterials.length === 0 && updated.workMaterialStatus !== 'NOT_NEEDED';
@@ -635,7 +807,8 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
       await notifyOwners(
         `"${updated.title}" has finished with no work material added. It needs a matter-file check.`,
         'WORK_MATERIAL_MISSING',
-        user.id
+        user.id,
+        calendarTarget
       );
     }
   }
@@ -645,10 +818,11 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     await notifyUser(
       recipientId,
       `Your date "${updated.title}" was changed — ${changes.join('; ')}.`,
-      'CALENDAR_CHANGED'
+      'CALENDAR_CHANGED',
+      calendarTarget
     );
   }
-  await notifyOwners(`Calendar date "${updated.title}" changed — ${changes.join('; ')}.`, 'CALENDAR_CHANGED', user.id);
+  await notifyOwners(`Calendar date "${updated.title}" changed — ${changes.join('; ')}.`, 'CALENDAR_CHANGED', user.id, calendarTarget);
 
   return NextResponse.json({ event: await toClientEvent(updated, user.role, user.id) });
 }
@@ -721,6 +895,11 @@ export async function DELETE(request: Request, ctx: { params: Promise<{ id: stri
         requestedById: user.id,
         batchId: created.id,
       },
+    });
+    // A binned date must not leave an open charge waiting for approval.
+    // Approved drafts stay behind as ledger history; only proposals withdraw.
+    await tx.draftCharge.deleteMany({
+      where: { calendarEventId: { in: eventIds }, status: 'PENDING' },
     });
     return created;
   });

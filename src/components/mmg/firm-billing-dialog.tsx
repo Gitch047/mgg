@@ -32,209 +32,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { Check, ChevronLeft, ChevronRight, CircleDollarSign, Clock, Loader2, Receipt, Search, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CircleDollarSign, Clock, Loader2, Receipt, Search, X } from 'lucide-react';
 import { formatDistanceToNowStrict } from 'date-fns';
 import { toast } from 'sonner';
 import { fetchBillingSummary, fetchRecentBillingClients, MmgApiError } from '@/lib/mmg-api';
 import type { BillingSummaryData, BillingSummaryRow, RecentBillingClientsData } from '@/lib/mmg-types';
-import { canSeeBilling, MANAGER } from '@/lib/acl';
+import { canSeeFirmBilling, MANAGER } from '@/lib/acl';
 import { ClientBillingBody, formatKes } from '@/components/mmg/client-billing-sheet';
+import { DraftChargesPanel } from '@/components/mmg/draft-charges-panel';
 
 // Which view the dialog shows. Re-initialized from the initialClient props
 // on every open (v6.22: the drive hands over the client you're standing in).
 type BillingView = { kind: 'firm' } | { kind: 'client'; id: string; name: string };
-
-// One proposed charge, read from GET /api/billing/draft-charges. The route
-// owns the numbers; this view only renders them and sends the decision back.
-type DraftChargeView = {
-  id: string;
-  status: string;
-  eventTitle: string;
-  clientName: string;
-  departmentName: string;
-  expenseType: string;
-  amount: number;
-  receiptAmount: number | null;
-};
-
-function readDrafts(payload: unknown): DraftChargeView[] {
-  // The feed is new; accept the obvious envelope names so a small server-side
-  // shape choice can never blank this inbox out.
-  const body = payload as {
-    drafts?: unknown; charges?: unknown; items?: unknown; rows?: unknown;
-    data?: unknown; draftCharges?: unknown;
-  } | null;
-  const candidates = [body?.drafts, body?.draftCharges, body?.charges, body?.rows, body?.data, body?.items, payload];
-  const rows = candidates.find((candidate) => Array.isArray(candidate));
-  if (!Array.isArray(rows)) return [];
-  return rows
-    .map((row: any) => ({
-      id: typeof row?.id === 'string' ? row.id : '',
-      status: typeof row?.status === 'string' ? row.status : 'PENDING',
-      eventTitle: row?.calendarEvent?.title ?? row?.eventTitle ?? row?.event?.title ?? row?.title ?? 'Calendar date',
-      clientName: typeof row?.client === 'string'
-        ? row.client
-        : row?.client?.name ?? row?.clientName ?? 'Client',
-      departmentName: typeof row?.department === 'string'
-        ? row.department
-        : row?.department?.name ?? row?.departmentName ?? 'No department',
-      expenseType: typeof row?.expenseType === 'string' ? row.expenseType : 'OTHER',
-      amount: typeof row?.amount === 'number'
-        ? row.amount
-        : Number(row?.amount ?? row?.defaultAmount ?? 0),
-      receiptAmount: row?.receiptAmount === null || row?.receiptAmount === undefined ? null : Number(row.receiptAmount),
-    }))
-    .filter((row) => row.id.length > 0);
-}
-
-function plainLabel(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (letter) => letter.toUpperCase());
-}
-
-// Manager-and-up inbox for the "propose first, confirm second" billing rule.
-// A draft becomes a real charge ONLY through the PATCH below.
-function DraftChargesSection({ userId }: { userId: string }) {
-  const [drafts, setDrafts] = useState<DraftChargeView[]>([]);
-  const [receipts, setReceipts] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      try {
-        const res = await fetch('/api/billing/draft-charges', { headers: { 'content-type': 'application/json' } });
-        if (!res.ok) return; // a quiet empty state beats shouting about a missing feed
-        const body = await res.json().catch(() => null);
-        if (alive) setDrafts(readDrafts(body));
-      } catch {
-        // The billing dialog keeps working if the draft feed is unavailable.
-      } finally {
-        if (alive) setLoading(false);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [userId]);
-
-  const resolve = async (draft: DraftChargeView, action: 'APPROVE' | 'REJECT') => {
-    let receiptAmount: number | undefined;
-    if (action === 'APPROVE' && receipts[draft.id]?.trim()) {
-      const parsed = Number(receipts[draft.id]);
-      if (!Number.isFinite(parsed) || parsed < 0) {
-        toast.error('Enter a valid receipt amount, or leave the box empty.');
-        return;
-      }
-      receiptAmount = parsed;
-    }
-    setBusyId(draft.id);
-    try {
-      const res = await fetch('/api/billing/draft-charges', {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: draft.id, action, ...(receiptAmount !== undefined ? { receiptAmount } : {}) }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(typeof body?.error === 'string' ? body.error : 'Could not update the draft charge.');
-      }
-      const body = await res.json().catch(() => null);
-      const updated = readDrafts({ drafts: [body?.draft ?? body?.charge ?? { ...draft, status: action === 'APPROVE' ? 'APPROVED' : 'REJECTED' }] })[0];
-      if (updated) setDrafts((current) => current.map((row) => (row.id === draft.id ? updated : row)));
-      toast.success(action === 'APPROVE' ? 'Draft charge approved' : 'Draft charge rejected', {
-        description: `"${draft.eventTitle}" — ${draft.clientName}.`,
-      });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not update the draft charge.');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const pending = drafts.filter((d) => d.status === 'PENDING').length;
-
-  return (
-    <Card className="border-primary/25">
-      <CardContent className="space-y-3 p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <Receipt className="h-4 w-4 text-primary" />
-          <h3 className="text-sm font-semibold">Draft charges from calendar</h3>
-          <Badge variant="secondary">{pending} pending</Badge>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          Proposed from completed diary dates. Nothing becomes a real charge until a manager approves it. An actual receipt
-          amount overrides the default when you approve.
-        </p>
-        {loading ? (
-          <div className="flex justify-center py-4"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>
-        ) : drafts.length === 0 ? (
-          <p className="rounded-md border border-dashed px-3 py-4 text-xs text-muted-foreground">
-            No draft charges yet. Completed calendar dates with a billing rule appear here first.
-          </p>
-        ) : (
-          <ul className="max-h-72 space-y-2 overflow-y-auto mmg-scroll">
-            {drafts.map((draft) => {
-              const isPending = draft.status === 'PENDING';
-              const working = busyId === draft.id;
-              return (
-                <li key={draft.id} className="rounded-md border bg-card p-3">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{draft.eventTitle}</p>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {draft.clientName} · {draft.departmentName} · {plainLabel(draft.expenseType)}
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-sm font-semibold tabular-nums">{formatKes(draft.receiptAmount ?? draft.amount)}</p>
-                      <p className="text-[11px] text-muted-foreground">
-                        draft {formatKes(draft.amount)}
-                        {draft.receiptAmount !== null ? ` · receipt ${formatKes(draft.receiptAmount)}` : ''}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <Badge variant={isPending ? 'outline' : 'secondary'}>{plainLabel(draft.status)}</Badge>
-                    {isPending && (
-                      <>
-                        <Input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={receipts[draft.id] ?? ''}
-                          onChange={(e) => setReceipts((current) => ({ ...current, [draft.id]: e.target.value }))}
-                          placeholder="Receipt amount (optional)"
-                          aria-label={`Receipt amount for ${draft.eventTitle}`}
-                          className="h-8 w-44 text-xs"
-                          disabled={working}
-                        />
-                        <Button size="sm" className="h-8 gap-1" disabled={working} onClick={() => void resolve(draft, 'APPROVE')}>
-                          {working ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-                          Approve
-                        </Button>
-                        <Button size="sm" variant="outline" className="h-8 gap-1" disabled={working} onClick={() => void resolve(draft, 'REJECT')}>
-                          <X className="h-3.5 w-3.5" />
-                          Reject
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
 
 // One clickable client row — the v6.20 drill-in button, now shared by the
 // recent strip and the search results so the two lists can never drift.
@@ -336,7 +147,16 @@ function FirmBillingPanel({
 
   return (
     <div className="space-y-5">
-      {canManageDrafts && <DraftChargesSection userId={userId} />}
+      {canManageDrafts && (
+        <DraftChargesPanel
+          userId={userId}
+          clients={data.clients.map((row) => ({ id: row.id, name: row.name }))}
+          // An approval posts a ClientExpense, so the live totals above change.
+          onChanged={() => {
+            void fetchBillingSummary(userId).then(setData).catch(() => undefined);
+          }}
+        />
+      )}
 
       <Card className="border-primary/25 bg-accent/40">
         <CardContent className="p-4">
@@ -455,6 +275,7 @@ export function FirmBillingDialog({
   onOpenChange,
   initialClientId = null,
   initialClientName = null,
+  initialInvoiceId = null,
 }: {
   userId: string;
   // Optional: the drive already gates the Billing button by manager floor,
@@ -466,6 +287,8 @@ export function FirmBillingDialog({
   // folder: the dialog then opens straight on that client's ledger.
   initialClientId?: string | null;
   initialClientName?: string | null;
+  // v6.43 — an invoice notification opens the client's invoice desk.
+  initialInvoiceId?: string | null;
 }) {
   // Every open re-initializes from the standing client: inside a folder →
   // that client's ledger immediately; at the top of the drive → the firm
@@ -475,7 +298,7 @@ export function FirmBillingDialog({
   const [view, setView] = useState<BillingView>(() =>
     initialClientId ? { kind: 'client', id: initialClientId, name: initialClientName ?? '' } : { kind: 'firm' }
   );
-  const canManageDrafts = canSeeBilling(userRole ?? MANAGER);
+  const canManageDrafts = canSeeFirmBilling(userRole ?? MANAGER);
 
   const handleOpenChange = useCallback(
     (o: boolean) => {
@@ -522,7 +345,7 @@ export function FirmBillingDialog({
             onOpenClient={(id, name) => setView({ kind: 'client', id, name })}
           />
         ) : (
-          <ClientBillingBody userId={userId} clientId={view.id} clientName={view.name} />
+          <ClientBillingBody userId={userId} clientId={view.id} clientName={view.name} userRole={userRole} initialInvoiceId={initialInvoiceId} />
         )}
       </DialogContent>
     </Dialog>

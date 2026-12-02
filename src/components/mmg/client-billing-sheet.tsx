@@ -33,28 +33,49 @@ import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
+  ArrowDownToLine,
+  Ban,
+  Banknote,
+  CheckCircle2,
   CircleDollarSign,
   Clock,
+  Download,
+  FileText,
   Loader2,
   Pencil,
   Plus,
   Receipt,
   RotateCcw,
+  Send,
   Trash2,
+  Wallet,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   addClientExpense,
+  applyDeposit,
   BILLING_EXPENSE_TYPES,
+  correctClientDeposit,
+  createClientDeposit,
+  createInvoice,
   deleteBillingEntry,
+  deleteClientDeposit,
+  downloadClientProposal,
+  downloadClientStatement,
+  downloadDepositReceipt,
+  downloadInvoicePdf,
   editBillingEntry,
   fetchClientBilling,
   logHours,
   MmgApiError,
+  patchInvoice,
   setClientRate,
+  unapplyDeposit,
 } from '@/lib/mmg-api';
-import type { ClientBillingData } from '@/lib/mmg-types';
+import type { ClientBillingData, ClientDepositRow, ClientExpenseRow } from '@/lib/mmg-types';
+import { canManageDeposits } from '@/lib/acl';
+import { DraftChargesPanel } from '@/components/mmg/draft-charges-panel';
 
 // KES formatting — whole shillings unless the number actually has cents.
 export function formatKes(n: number): string {
@@ -73,7 +94,24 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 // carries the v6.19 focus guards (busy buttons never disable mid-request;
 // focus is pulled back to an input after each save so a Radix layer never
 // reads "focus left the dialog" and slams shut).
-export function ClientBillingBody({ userId, clientId, clientName }: { userId: string; clientId: string; clientName: string }) {
+export function ClientBillingBody({
+  userId,
+  clientId,
+  clientName,
+  userRole,
+  initialInvoiceId,
+}: {
+  userId: string;
+  clientId: string;
+  clientName: string;
+  // Version 6.43 — Owner/Admin may record, correct, apply, reverse and refund
+  // client money. Managers see the same balances read-only (the server also
+  // re-checks every call).
+  userRole?: number;
+  // A notification can open the ledger straight on one invoice.
+  initialInvoiceId?: string | null;
+}) {
+  const canManageMoney = canManageDeposits(userRole ?? 0);
   const [data, setData] = useState<ClientBillingData | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -109,6 +147,260 @@ export function ClientBillingBody({ userId, clientId, clientName }: { userId: st
   const [editCostAmount, setEditCostAmount] = useState('');
   const [editCostDesc, setEditCostDesc] = useState('');
 
+  // Version 6.43 — the four Billing document doors.
+  const [docPanel, setDocPanel] = useState<'proposal' | 'invoice' | 'deposit' | 'statement' | null>(
+    initialInvoiceId ? 'invoice' : null
+  );
+  const [docBusy, setDocBusy] = useState(false);
+  // Version 6.42 — the downloadable statement period and its own busy flag.
+  const [statementFrom, setStatementFrom] = useState(`${new Date().getFullYear()}-01-01`);
+  const [statementTo, setStatementTo] = useState(todayIso);
+  const [statementBusy, setStatementBusy] = useState(false);
+
+  // Invoice desk
+  const [invoiceFrom, setInvoiceFrom] = useState(`${new Date().getFullYear()}-01-01`);
+  const [invoiceTo, setInvoiceTo] = useState(todayIso);
+  const [invoiceMatter, setInvoiceMatter] = useState('none');
+  const [invoiceNotes, setInvoiceNotes] = useState('');
+  const [invoiceBusy, setInvoiceBusy] = useState(false);
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(initialInvoiceId ?? null);
+
+  // Payment/Deposit desk. The same form records a deposit or a refund, and
+  // doubles as the correction editor so a mistyped amount is fixed, not hidden.
+  const [depositFormOpen, setDepositFormOpen] = useState(false);
+  const [depositEditingId, setDepositEditingId] = useState<string | null>(null);
+  const [depositKind, setDepositKind] = useState<'deposit' | 'refund'>('deposit');
+  const [depositAmount, setDepositAmount] = useState('');
+  const [depositDate, setDepositDate] = useState(todayIso);
+  const [depositMethod, setDepositMethod] = useState('BANK');
+  const [depositReference, setDepositReference] = useState('');
+  const [depositNotes, setDepositNotes] = useState('');
+  const [depositMatter, setDepositMatter] = useState('none');
+  const [depositBusy, setDepositBusy] = useState(false);
+
+  // Explicit deposit application to one posted charge.
+  const [applyFor, setApplyFor] = useState<string | null>(null);
+  const [applyDepositId, setApplyDepositId] = useState('');
+  const [applyAmount, setApplyAmount] = useState('');
+  const [applyBusy, setApplyBusy] = useState(false);
+
+  const downloadStatement = async () => {
+    setStatementBusy(true);
+    try {
+      await downloadClientStatement(userId, clientId, { from: statementFrom, to: statementTo });
+      toast.success('Statement downloaded', { description: 'Posted charges, deposits and credits only.' });
+    } catch (err) {
+      toast.error(err instanceof MmgApiError ? err.errorText : 'Could not build the statement.');
+    } finally {
+      setStatementBusy(false);
+    }
+  };
+
+  const downloadDocument = async () => {
+    setDocBusy(true);
+    try {
+      await downloadClientProposal(userId, clientId);
+      toast.success('Proposal/Forecast Sheet downloaded', {
+        description: 'Marked draft — not an invoice. It shows forecast and incurred stages.',
+      });
+    } catch (err) {
+      toast.error(err instanceof MmgApiError ? err.errorText : 'Could not build the proposal sheet.');
+    } finally {
+      setDocBusy(false);
+    }
+  };
+
+  const openDepositForm = (deposit?: ClientDepositRow) => {
+    if (deposit) {
+      setDepositEditingId(deposit.id);
+      setDepositKind(deposit.amount < 0 ? 'refund' : 'deposit');
+      setDepositAmount(String(Math.abs(deposit.amount)));
+      setDepositDate(deposit.receivedAt.slice(0, 10));
+      setDepositMethod(deposit.method ?? 'BANK');
+      setDepositReference(deposit.reference ?? '');
+      setDepositNotes(deposit.notes ?? '');
+      setDepositMatter(deposit.matterId ?? 'none');
+    } else {
+      setDepositEditingId(null);
+      setDepositKind('deposit');
+      setDepositAmount('');
+      setDepositDate(todayIso());
+      setDepositMethod('BANK');
+      setDepositReference('');
+      setDepositNotes('');
+      setDepositMatter('none');
+    }
+    setDepositFormOpen(true);
+  };
+
+  const submitDeposit = async () => {
+    if (depositBusy) return;
+    const amount = Number(depositAmount);
+    if (!Number.isFinite(amount) || amount <= 0) return toast.error('Enter an amount greater than zero.');
+    if (depositKind === 'refund' && !depositNotes.trim()) return toast.error('Give a short reason for the refund.');
+    setDepositBusy(true);
+    try {
+      if (depositEditingId) {
+        const editing = data?.deposits.find((deposit) => deposit.id === depositEditingId) ?? null;
+        const res = await correctClientDeposit(userId, clientId, depositEditingId, {
+          ...(editing && editing.amount >= 0 ? { amount } : {}),
+          receivedAt: depositDate,
+          method: depositMethod,
+          reference: depositReference.trim() || null,
+          notes: depositNotes.trim() || null,
+          matterId: depositMatter === 'none' ? null : depositMatter,
+        });
+        toast.success(res.changed ? 'Payment/Deposit corrected' : 'No change was needed', {
+          description: res.changed ? 'The correction is in the audit trail.' : undefined,
+        });
+      } else {
+        await createClientDeposit(userId, clientId, {
+          amount,
+          receivedAt: depositDate,
+          method: depositMethod,
+          reference: depositReference.trim() || null,
+          notes: depositNotes.trim() || null,
+          matterId: depositMatter === 'none' ? null : depositMatter,
+          kind: depositKind,
+        });
+        toast.success(depositKind === 'refund' ? 'Refund recorded' : 'Payment/Deposit recorded');
+      }
+      setDepositFormOpen(false);
+      setDepositEditingId(null);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof MmgApiError ? err.errorText : 'Could not save the payment/deposit.');
+    } finally {
+      setDepositBusy(false);
+    }
+  };
+
+  const removeDeposit = async (deposit: ClientDepositRow) => {
+    if (depositBusy) return;
+    setDepositBusy(true);
+    try {
+      await deleteClientDeposit(userId, clientId, deposit.id);
+      toast.success('Unapplied payment/deposit removed');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof MmgApiError ? err.errorText : 'Could not remove the payment/deposit.');
+    } finally {
+      setDepositBusy(false);
+    }
+  };
+
+  const startApply = (expense: ClientExpenseRow) => {
+    const options = (data?.deposits ?? []).filter(
+      (deposit) =>
+        deposit.amount > 0 &&
+        deposit.available > 0 &&
+        (!deposit.matterId || deposit.matterId === expense.matterId)
+    );
+    const first = options[0];
+    setApplyFor(expense.id);
+    setApplyDepositId(first?.id ?? '');
+    setApplyAmount(first ? String(Math.min(first.available, expense.balance)) : '');
+  };
+
+  const submitApply = async (expense: ClientExpenseRow) => {
+    if (applyBusy) return;
+    if (!applyDepositId) return toast.error('Choose a deposit with money available.');
+    const amount = Number(applyAmount);
+    if (!Number.isFinite(amount) || amount <= 0) return toast.error('Enter an amount greater than zero.');
+    setApplyBusy(true);
+    try {
+      await applyDeposit(userId, {
+        depositId: applyDepositId,
+        clientExpenseId: expense.id,
+        amount,
+      });
+      toast.success('Deposit applied', { description: 'The charge balance and deposit balance both moved.' });
+      setApplyFor(null);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof MmgApiError ? err.errorText : 'Could not apply the deposit.');
+    } finally {
+      setApplyBusy(false);
+    }
+  };
+
+  const reverseApply = async (applicationId: string) => {
+    setApplyBusy(true);
+    try {
+      await unapplyDeposit(userId, applicationId, 'Reversed from Billing');
+      toast.success('Deposit application reversed', { description: 'The money is available on account again.' });
+      await load();
+    } catch (err) {
+      toast.error(err instanceof MmgApiError ? err.errorText : 'Could not reverse the application.');
+    } finally {
+      setApplyBusy(false);
+    }
+  };
+
+  const submitInvoice = async () => {
+    if (invoiceBusy) return;
+    if (!invoiceFrom || !invoiceTo) return toast.error('Pick the invoice period.');
+    setInvoiceBusy(true);
+    try {
+      const res = await createInvoice(userId, clientId, {
+        from: invoiceFrom,
+        to: invoiceTo,
+        matterId: invoiceMatter === 'none' ? null : invoiceMatter,
+        notes: invoiceNotes.trim() || null,
+      });
+      toast.success(`Invoice ${res.invoice.number} issued`, {
+        description: `Amount due ${formatKes(res.invoice.amountDue)}.`,
+      });
+      setSelectedInvoiceId(res.invoice.id);
+      setInvoiceNotes('');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof MmgApiError ? err.errorText : 'Could not issue the invoice.');
+    } finally {
+      setInvoiceBusy(false);
+    }
+  };
+
+  const changeInvoice = async (invoiceId: string, action: 'SEND' | 'CANCEL') => {
+    if (invoiceBusy) return;
+    setInvoiceBusy(true);
+    try {
+      await patchInvoice(userId, invoiceId, action);
+      toast.success(action === 'SEND' ? 'Invoice marked sent' : 'Invoice cancelled', {
+        description: action === 'CANCEL' ? 'Its charges returned to the unbilled queue.' : undefined,
+      });
+      await load();
+    } catch (err) {
+      toast.error(err instanceof MmgApiError ? err.errorText : 'Could not update the invoice.');
+    } finally {
+      setInvoiceBusy(false);
+    }
+  };
+
+  const downloadReceipt = async (depositId: string) => {
+    setDocBusy(true);
+    try {
+      await downloadDepositReceipt(userId, depositId);
+      toast.success('Deposit Receipt downloaded');
+    } catch (err) {
+      toast.error(err instanceof MmgApiError ? err.errorText : 'Could not build the receipt.');
+    } finally {
+      setDocBusy(false);
+    }
+  };
+
+  const downloadInvoice = async (invoiceId: string) => {
+    setDocBusy(true);
+    try {
+      await downloadInvoicePdf(userId, invoiceId);
+      toast.success('Invoice PDF downloaded');
+    } catch (err) {
+      toast.error(err instanceof MmgApiError ? err.errorText : 'Could not build the invoice.');
+    } finally {
+      setDocBusy(false);
+    }
+  };
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -125,7 +417,6 @@ export function ClientBillingBody({ userId, clientId, clientName }: { userId: st
   // Mount-fetch — the parent unmounts this body when hidden, so every open
   // starts a fresh fetch (the sheet's old [open] effect, made structural).
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
 
@@ -276,6 +567,15 @@ export function ClientBillingBody({ userId, clientId, clientName }: { userId: st
   };
 
   const rateNumber = Number(rateDraft);
+  const liveApplicationsFor = (expense: ClientExpenseRow) =>
+    expense.depositApplications.filter((application) => !application.reversedAt);
+  const availableDepositsFor = (expense: ClientExpenseRow) =>
+    (data?.deposits ?? []).filter(
+      (deposit) =>
+        deposit.amount > 0 &&
+        deposit.available > 0 &&
+        (!deposit.matterId || deposit.matterId === expense.matterId)
+    );
 
   if (loading && !data) {
     return (
@@ -317,6 +617,431 @@ export function ClientBillingBody({ userId, clientId, clientName }: { userId: st
           <div className="mt-1 text-xl font-semibold tabular-nums text-primary">{formatKes(data.totals.total)}</div>
         </div>
       </div>
+
+      {/* Version 6.43 — the four Billing document doors. The labels are fixed:
+          Proposal/Forecast Sheet, Invoice, Deposit Receipt, Statement. */}
+      <div className="rounded-md border bg-card p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold">Billing documents</h3>
+            <p className="text-[11px] text-muted-foreground">
+              Each button opens its own desk. A forecast is not an invoice until the charge is approved and posted.
+            </p>
+          </div>
+          {data.unbilled.count > 0 && (
+            <Badge variant="outline" className="border-amber-400 bg-amber-50 text-[10px] text-amber-900">
+              {data.unbilled.count} charge{data.unbilled.count === 1 ? '' : 's'} unbilled · {formatKes(data.unbilled.amount)}
+            </Badge>
+          )}
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <Button
+            size="sm"
+            variant={docPanel === 'proposal' ? 'default' : 'outline'}
+            className="h-9 gap-1.5 px-2 text-xs"
+            onClick={() => setDocPanel((panel) => (panel === 'proposal' ? null : 'proposal'))}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            Proposal/Forecast Sheet
+          </Button>
+          <Button
+            size="sm"
+            variant={docPanel === 'invoice' ? 'default' : 'outline'}
+            className="h-9 gap-1.5 px-2 text-xs"
+            onClick={() => setDocPanel((panel) => (panel === 'invoice' ? null : 'invoice'))}
+          >
+            <Receipt className="h-3.5 w-3.5" />
+            Invoice
+          </Button>
+          <Button
+            size="sm"
+            variant={docPanel === 'deposit' ? 'default' : 'outline'}
+            className="h-9 gap-1.5 px-2 text-xs"
+            onClick={() => setDocPanel((panel) => (panel === 'deposit' ? null : 'deposit'))}
+          >
+            <Wallet className="h-3.5 w-3.5" />
+            Deposit Receipt
+          </Button>
+          <Button
+            size="sm"
+            variant={docPanel === 'statement' ? 'default' : 'outline'}
+            className="h-9 gap-1.5 px-2 text-xs"
+            onClick={() => setDocPanel((panel) => (panel === 'statement' ? null : 'statement'))}
+          >
+            <Download className="h-3.5 w-3.5" />
+            Statement
+          </Button>
+        </div>
+      </div>
+
+      {/* Stage summary — forecast and incurred money is shown beside posted money,
+          never mixed into the amount due. */}
+      <div className="rounded-md border bg-card p-3">
+        <div className="flex items-center gap-2">
+          <ArrowDownToLine className="h-4 w-4 text-primary" />
+          <h3 className="text-sm font-semibold">Stage summary</h3>
+          <span className="rounded border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">derived from the diary</span>
+        </div>
+        <div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+          <div className="rounded bg-sky-50 p-2 text-sky-900">
+            <p className="text-[10px] font-medium">Forecast — Scheduled</p>
+            <p className="mt-0.5 font-semibold tabular-nums">{formatKes(data.draftSummary.forecast)}</p>
+          </div>
+          <div className="rounded bg-amber-50 p-2 text-amber-900">
+            <p className="text-[10px] font-medium">Overdue Forecast</p>
+            <p className="mt-0.5 font-semibold tabular-nums">{formatKes(data.draftSummary.overdueForecast)}</p>
+          </div>
+          <div className="rounded bg-amber-50 p-2 text-amber-900">
+            <p className="text-[10px] font-medium">Incurred — Awaiting Confirmation</p>
+            <p className="mt-0.5 font-semibold tabular-nums">{formatKes(data.draftSummary.awaitingConfirmation)}</p>
+          </div>
+          <div className="rounded bg-emerald-50 p-2 text-emerald-900">
+            <p className="text-[10px] font-medium">Incurred — Ready to Approve</p>
+            <p className="mt-0.5 font-semibold tabular-nums">{formatKes(data.draftSummary.readyToApprove)}</p>
+          </div>
+          <div className="rounded bg-violet-50 p-2 text-violet-900">
+            <p className="text-[10px] font-medium">Manual Proposal</p>
+            <p className="mt-0.5 font-semibold tabular-nums">{formatKes(data.draftSummary.manualProposal)}</p>
+          </div>
+          <div className="rounded bg-rose-50 p-2 text-rose-900">
+            <p className="text-[10px] font-medium">Not Billable</p>
+            <p className="mt-0.5 font-semibold tabular-nums">{formatKes(data.draftSummary.notBillable)}</p>
+          </div>
+          <div className="rounded bg-slate-100 p-2 text-slate-800">
+            <p className="text-[10px] font-medium">Posted</p>
+            <p className="mt-0.5 font-semibold tabular-nums">{formatKes(data.draftSummary.posted)}</p>
+          </div>
+          <div className="rounded border border-primary/30 bg-primary/5 p-2 text-primary">
+            <p className="text-[10px] font-medium">Amount due</p>
+            <p className="mt-0.5 font-semibold tabular-nums">{formatKes(data.totals.amountDue)}</p>
+          </div>
+        </div>
+      </div>
+
+      {docPanel === 'proposal' && (
+        <div className="space-y-3 rounded-md border border-violet-300 bg-violet-50/60 p-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-violet-950">Proposal/Forecast Sheet</h3>
+              <p className="text-[11px] text-violet-900">
+                <strong>Draft — not an invoice.</strong> It groups every ARO proposal by stage: forecast, incurred and awaiting confirmation, ready to approve, and posted.
+              </p>
+            </div>
+            <Button size="sm" className="h-8 gap-1.5" disabled={docBusy} onClick={() => void downloadDocument()}>
+              {docBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              Download proposal PDF
+            </Button>
+          </div>
+          <p className="text-[11px] text-violet-900">
+            Client-facing use: this sheet explains what is planned and what has been incurred. Send an Invoice only for approved, posted charges.
+          </p>
+        </div>
+      )}
+
+      {docPanel === 'invoice' && (
+        <div className="space-y-3 rounded-md border bg-card p-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">Invoice desk</h3>
+              <p className="text-[11px] text-muted-foreground">
+                An invoice freezes posted charges and logged hours for its period. Deposits reduce the amount due only where they were explicitly applied first.
+              </p>
+            </div>
+            <Badge variant="outline" className="text-[10px]">
+              Unbilled: {data.unbilled.count} · {formatKes(data.unbilled.amount)}
+            </Badge>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label htmlFor="invoice-from" className="text-[10px]">Invoice from</Label>
+              <Input id="invoice-from" type="date" className="h-8 text-xs" value={invoiceFrom} onChange={(event) => setInvoiceFrom(event.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="invoice-to" className="text-[10px]">to</Label>
+              <Input id="invoice-to" type="date" className="h-8 text-xs" value={invoiceTo} onChange={(event) => setInvoiceTo(event.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="invoice-matter" className="text-[10px]">Matter (optional)</Label>
+              <Select value={invoiceMatter} onValueChange={setInvoiceMatter}>
+                <SelectTrigger id="invoice-matter" className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent className="max-h-64">
+                  <SelectItem value="none">All matters</SelectItem>
+                  {data.matters.map((matter) => (
+                    <SelectItem key={matter.id} value={matter.id}>{matter.reference} — {matter.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="invoice-notes" className="text-[10px]">Invoice note (optional)</Label>
+              <Input id="invoice-notes" className="h-8 text-xs" value={invoiceNotes} onChange={(event) => setInvoiceNotes(event.target.value)} placeholder="e.g. Professional fees and disbursements" maxLength={300} />
+            </div>
+          </div>
+          <Button size="sm" className="h-8 gap-1.5" disabled={invoiceBusy || data.unbilled.count === 0} onClick={() => void submitInvoice()}>
+            {invoiceBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Receipt className="h-3.5 w-3.5" />}
+            Issue invoice from unbilled charges
+          </Button>
+          {data.unbilled.count === 0 && (
+            <p className="text-[11px] text-muted-foreground">No unbilled posted charges yet. Approve a draft to post one.</p>
+          )}
+
+          <div className="space-y-2">
+            <h4 className="text-xs font-semibold">Invoice records</h4>
+            {data.invoices.length === 0 ? (
+              <p className="rounded border border-dashed px-3 py-3 text-xs text-muted-foreground">No invoices have been issued for this client.</p>
+            ) : (
+              <ul className="max-h-64 space-y-1.5 overflow-y-auto mmg-scroll">
+                {data.invoices.map((invoice) => (
+                  <li key={invoice.id} className="rounded border bg-muted/20 px-2.5 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold">{invoice.number}</span>
+                      <Badge variant="outline" className="text-[10px]">{invoice.status}</Badge>
+                      <span className="text-muted-foreground">
+                        {shortDay(invoice.from)} to {shortDay(invoice.to)}
+                      </span>
+                      <span className="ml-auto font-semibold tabular-nums">{formatKes(invoice.amountDue)} due</span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      Fees {formatKes(invoice.totalFees)} · costs {formatKes(invoice.totalCosts)} · deposits applied {formatKes(invoice.depositApplied)}
+                      {invoice.sentAt ? ` · sent ${shortDay(invoice.sentAt)}${invoice.sentBy ? ` by ${invoice.sentBy}` : ''}` : ' · not sent yet'}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      <Button size="sm" variant="outline" className="h-7 gap-1 px-2 text-[11px]" disabled={docBusy} onClick={() => void downloadInvoice(invoice.id)}>
+                        <Download className="h-3 w-3" /> PDF
+                      </Button>
+                      {invoice.status !== 'CANCELLED' && (
+                        <Button size="sm" variant="outline" className="h-7 gap-1 px-2 text-[11px]" disabled={invoiceBusy} onClick={() => void changeInvoice(invoice.id, 'SEND')}>
+                          <Send className="h-3 w-3" /> Mark sent
+                        </Button>
+                      )}
+                      {invoice.status !== 'CANCELLED' && (
+                        <Button size="sm" variant="ghost" className="h-7 gap-1 px-2 text-[11px] text-destructive" disabled={invoiceBusy} onClick={() => void changeInvoice(invoice.id, 'CANCEL')}>
+                          <Ban className="h-3 w-3" /> Cancel
+                        </Button>
+                      )}
+                      {selectedInvoiceId === invoice.id && <span className="text-[10px] text-primary">just issued</span>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+
+      {docPanel === 'deposit' && (
+        <div className="space-y-3 rounded-md border bg-card p-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">Payment/Deposit desk</h3>
+              <p className="text-[11px] text-muted-foreground">
+                Money received but not yet applied stays available. Applying it to a posted charge is a separate, audited decision.
+              </p>
+            </div>
+            {canManageMoney ? (
+              <Button size="sm" className="h-8 gap-1.5" onClick={() => openDepositForm()}>
+                <Plus className="h-3.5 w-3.5" /> Record Payment/Deposit
+              </Button>
+            ) : (
+              <Badge variant="outline" className="text-[10px]">Read-only — Owner/Admin records money</Badge>
+            )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 text-xs">
+            <div className="rounded bg-emerald-50 p-2 text-emerald-900">
+              <p className="text-[10px]">Deposits received</p>
+              <p className="font-semibold tabular-nums">{formatKes(data.deposits.reduce((sum, deposit) => sum + deposit.amount, 0))}</p>
+            </div>
+            <div className="rounded bg-sky-50 p-2 text-sky-900">
+              <p className="text-[10px]">Applied to charges</p>
+              <p className="font-semibold tabular-nums">{formatKes(data.totals.depositApplied)}</p>
+            </div>
+            <div className="rounded bg-amber-50 p-2 text-amber-900">
+              <p className="text-[10px]">Available on account</p>
+              <p className="font-semibold tabular-nums">{formatKes(data.totals.depositAvailable)}</p>
+            </div>
+          </div>
+
+          {depositFormOpen && (
+            <div className="space-y-2 rounded-md border border-dashed bg-muted/30 p-3">
+              <p className="text-xs font-semibold">{depositEditingId ? 'Correct Payment/Deposit' : depositKind === 'refund' ? 'Record refund' : 'Record Payment/Deposit'}</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {!depositEditingId && (
+                  <div className="space-y-1">
+                    <Label className="text-[10px]">Entry type</Label>
+                    <Select value={depositKind} onValueChange={(value) => setDepositKind(value as 'deposit' | 'refund')}>
+                      <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="deposit">Payment/Deposit received</SelectItem>
+                        <SelectItem value="refund">Refund paid out</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <Label className="text-[10px]">Amount (KES)</Label>
+                  <Input type="number" min="0.01" step="0.01" className="h-8 text-xs" value={depositAmount} onChange={(event) => setDepositAmount(event.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[10px]">Received / paid date</Label>
+                  <Input type="date" className="h-8 text-xs" value={depositDate} onChange={(event) => setDepositDate(event.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[10px]">Method</Label>
+                  <Select value={depositMethod} onValueChange={setDepositMethod}>
+                    <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="BANK">Bank transfer</SelectItem>
+                      <SelectItem value="MPESA">M-Pesa</SelectItem>
+                      <SelectItem value="CASH">Cash</SelectItem>
+                      <SelectItem value="CHEQUE">Cheque</SelectItem>
+                      <SelectItem value="OTHER">Other</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[10px]">Reference</Label>
+                  <Input className="h-8 text-xs" value={depositReference} onChange={(event) => setDepositReference(event.target.value)} placeholder="Bank/M-Pesa reference" maxLength={80} />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[10px]">Matter (optional)</Label>
+                  <Select value={depositMatter} onValueChange={setDepositMatter}>
+                    <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent className="max-h-64">
+                      <SelectItem value="none">Client account</SelectItem>
+                      {data.matters.map((matter) => (
+                        <SelectItem key={matter.id} value={matter.id}>{matter.reference} — {matter.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <Label className="text-[10px]">Notes {depositKind === 'refund' ? '(required for a refund)' : '(optional)'}</Label>
+                  <Input className="h-8 text-xs" value={depositNotes} onChange={(event) => setDepositNotes(event.target.value)} placeholder="Reason or note for the record" maxLength={300} />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" className="h-8 gap-1.5" disabled={depositBusy} onClick={() => void submitDeposit()}>
+                  {depositBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Banknote className="h-3.5 w-3.5" />}
+                  {depositEditingId ? 'Save correction' : 'Save Payment/Deposit'}
+                </Button>
+                <Button size="sm" variant="ghost" className="h-8" onClick={() => { setDepositFormOpen(false); setDepositEditingId(null); }}>
+                  Cancel
+                </Button>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Corrections keep the original entry and write an audit line. A refund is a negative entry; it never edits the money already received.
+              </p>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <h4 className="text-xs font-semibold">Payment/Deposit ledger</h4>
+            {data.deposits.length === 0 ? (
+              <p className="rounded border border-dashed px-3 py-3 text-xs text-muted-foreground">No payments or deposits recorded for this client.</p>
+            ) : (
+              <ul className="max-h-72 space-y-1.5 overflow-y-auto mmg-scroll">
+                {data.deposits.map((deposit) => {
+                  const liveApplications = deposit.applications.filter((application) => !application.reversedAt);
+                  return (
+                    <li key={deposit.id} className="rounded border bg-muted/20 px-2.5 py-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold tabular-nums">{formatKes(deposit.amount)}</span>
+                        <Badge variant="outline" className="text-[10px]">{deposit.amount < 0 ? 'Refund' : 'Payment/Deposit'}</Badge>
+                        <span className="text-muted-foreground">{shortDay(deposit.receivedAt)}</span>
+                        {deposit.matter && <span className="text-muted-foreground">· {deposit.matter.reference}</span>}
+                        <span className="ml-auto text-[11px] text-muted-foreground">
+                          applied {formatKes(deposit.applied)} · available {formatKes(deposit.available)}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        {deposit.method ?? 'Method not recorded'}{deposit.reference ? ` · ref ${deposit.reference}` : ''}{deposit.notes ? ` · ${deposit.notes}` : ''}
+                        {deposit.updatedBy ? ` · corrected by ${deposit.updatedBy}` : ''}
+                      </p>
+                      {liveApplications.length > 0 && (
+                        <ul className="mt-1 space-y-0.5">
+                          {liveApplications.map((application) => (
+                            <li key={application.id} className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                              <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                              {formatKes(application.amount)} applied to {application.clientExpense?.description ?? 'a posted charge'}
+                              <Button size="sm" variant="ghost" className="h-5 px-1 text-[10px] text-destructive" disabled={!canManageMoney || applyBusy} onClick={() => void reverseApply(application.id)}>
+                                Unapply
+                              </Button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {deposit.amount > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          <Button size="sm" variant="outline" className="h-7 gap-1 px-2 text-[11px]" disabled={docBusy} onClick={() => void downloadReceipt(deposit.id)}>
+                            <Download className="h-3 w-3" /> Deposit Receipt
+                          </Button>
+                          {canManageMoney && (
+                            <Button size="sm" variant="ghost" className="h-7 gap-1 px-2 text-[11px]" onClick={() => openDepositForm(deposit)}>
+                              <Pencil className="h-3 w-3" /> Correct
+                            </Button>
+                          )}
+                          {canManageMoney && deposit.available === deposit.amount && (
+                            <Button size="sm" variant="ghost" className="h-7 gap-1 px-2 text-[11px] text-destructive" disabled={depositBusy} onClick={() => void removeDeposit(deposit)}>
+                              <Trash2 className="h-3 w-3" /> Remove
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+
+      {docPanel === 'statement' && (
+        <div className="flex flex-wrap items-end gap-2 rounded-md border bg-card p-3">
+          <div className="space-y-1">
+            <Label htmlFor="statement-from" className="text-[10px]">Statement from</Label>
+            <Input
+              id="statement-from"
+              type="date"
+              className="h-8 w-36 text-xs"
+              value={statementFrom}
+              onChange={(event) => setStatementFrom(event.target.value)}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="statement-to" className="text-[10px]">to</Label>
+            <Input
+              id="statement-to"
+              type="date"
+              className="h-8 w-36 text-xs"
+              value={statementTo}
+              onChange={(event) => setStatementTo(event.target.value)}
+            />
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-8 gap-1.5"
+            disabled={statementBusy}
+            onClick={() => void downloadStatement()}
+          >
+            {statementBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+            Download PDF statement
+          </Button>
+          <p className="w-full text-[11px] text-muted-foreground">
+            A statement is a posted-ledger record: charges, invoices, deposits received and credits applied. Forecasts and pending drafts are excluded.
+          </p>
+        </div>
+      )}
+
+      {/* Version 6.42 — this client's ARO proposals, visible where the money is */}
+      <DraftChargesPanel
+        userId={userId}
+        clientId={clientId}
+        clientName={clientName}
+        onChanged={() => void load()}
+      />
 
       {/* Rate editor — sets the price of hours logged from now on */}
       <div className="space-y-2">
@@ -490,9 +1215,30 @@ export function ClientBillingBody({ userId, clientId, clientName }: { userId: st
       </div>
 
       <div className="space-y-2">
-        <h3 className="text-sm font-semibold">Costs charged ({data.expenses.length})</h3>
+        <h3 className="text-sm font-semibold">Posted charges ({data.expenses.length})</h3>
+        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+          <div className="rounded bg-muted p-2">
+            <p className="text-[10px] text-muted-foreground">Posted gross</p>
+            <p className="font-semibold tabular-nums">{formatKes(data.postedCharges.amount)}</p>
+          </div>
+          <div className="rounded bg-muted p-2">
+            <p className="text-[10px] text-muted-foreground">Deposit applied</p>
+            <p className="font-semibold tabular-nums">{formatKes(data.totals.depositApplied)}</p>
+          </div>
+          <div className="rounded bg-muted p-2">
+            <p className="text-[10px] text-muted-foreground">Charge balance</p>
+            <p className="font-semibold tabular-nums">{formatKes(data.postedCharges.balance)}</p>
+          </div>
+          <div className="rounded bg-amber-50 p-2 text-amber-900">
+            <p className="text-[10px]">Unbilled queue</p>
+            <p className="font-semibold tabular-nums">{formatKes(data.unbilled.amount)}</p>
+          </div>
+        </div>
+        <p className="text-[11px] text-muted-foreground">
+          Only approved, posted charges appear here. Apply a Payment/Deposit explicitly to a charge; the money is not applied automatically.
+        </p>
         {data.expenses.length === 0 ? (
-          <p className="rounded-md border border-dashed px-3 py-3 text-xs text-muted-foreground">No costs charged yet for this client.</p>
+          <p className="rounded-md border border-dashed px-3 py-3 text-xs text-muted-foreground">No posted charges yet for this client.</p>
         ) : (
           <Card className="max-h-64 overflow-y-auto p-0">
             <CardContent className="divide-y p-0">
@@ -541,24 +1287,89 @@ export function ClientBillingBody({ userId, clientId, clientName }: { userId: st
                     </div>
                   </div>
                 ) : (
-                  <div key={e.id} id={`billing-row-expense-${e.id}`} tabIndex={-1} className="flex items-center gap-2 px-3 py-2 focus:outline-none">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm">
-                        <Badge variant="outline" className="mr-1.5 text-[10px] font-normal">
-                          {BILLING_EXPENSE_TYPES.find((t) => t.value === e.type)?.label ?? e.type}
-                        </Badge>
-                        {e.description ?? ''}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        {formatKes(e.amount)} · {shortDay(e.date)} · added by {e.addedBy}
-                      </p>
+                  <div key={e.id} id={`billing-row-expense-${e.id}`} tabIndex={-1} className="space-y-1.5 px-3 py-2 focus:outline-none">
+                    <div className="flex items-start gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm">
+                          <Badge variant="outline" className="mr-1.5 text-[10px] font-normal">
+                            {BILLING_EXPENSE_TYPES.find((t) => t.value === e.type)?.label ?? e.type.replace(/_/g, ' ')}
+                          </Badge>
+                          {e.description ?? ''}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {formatKes(e.amount)} · {shortDay(e.date)} · added by {e.addedBy}
+                          {e.matter ? ` · ${e.matter.reference}` : ''}
+                          {e.invoiceNumber ? ` · invoice ${e.invoiceNumber}` : ' · unbilled'}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Deposit applied {formatKes(e.depositApplied)} · balance {formatKes(e.balance)}
+                        </p>
+                      </div>
+                      <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground" aria-label="Edit this cost" onClick={() => startEdit('expense', e)}>
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive" aria-label="Remove this cost" onClick={() => void removeRow('expense', e.id)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
                     </div>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground" aria-label="Edit this cost" onClick={() => startEdit('expense', e)}>
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive" aria-label="Remove this cost" onClick={() => void removeRow('expense', e.id)}>
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                    {liveApplicationsFor(e).map((application) => (
+                      <p key={application.id} className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                        {formatKes(application.amount)} from a Payment/Deposit applied {shortDay(application.appliedAt)}
+                        <Button size="sm" variant="ghost" className="h-5 px-1 text-[10px] text-destructive" disabled={!canManageMoney || applyBusy} onClick={() => void reverseApply(application.id)}>
+                          Unapply
+                        </Button>
+                      </p>
+                    ))}
+                    {canManageMoney && e.balance > 0 && availableDepositsFor(e).length > 0 && (
+                      applyFor === e.id ? (
+                        <div className="space-y-1.5 rounded-md border border-dashed bg-muted/30 p-2">
+                          <div className="grid gap-1.5 sm:grid-cols-2">
+                            <div className="space-y-1">
+                              <Label className="text-[10px]">Payment/Deposit to apply</Label>
+                              <Select
+                                value={applyDepositId}
+                                onValueChange={(value) => {
+                                  setApplyDepositId(value);
+                                  const chosen = availableDepositsFor(e).find((deposit) => deposit.id === value);
+                                  setApplyAmount(chosen ? String(Math.min(chosen.available, e.balance)) : '');
+                                }}
+                              >
+                                <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Choose a deposit" /></SelectTrigger>
+                                <SelectContent className="max-h-64">
+                                  {availableDepositsFor(e).map((deposit) => (
+                                    <SelectItem key={deposit.id} value={deposit.id}>
+                                      {shortDay(deposit.receivedAt)} · {formatKes(deposit.available)} available
+                                      {deposit.reference ? ` · ${deposit.reference}` : ''}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-[10px]">Amount to apply (KES)</Label>
+                              <Input type="number" min="0.01" step="0.01" className="h-8 text-xs" value={applyAmount} onChange={(event) => setApplyAmount(event.target.value)} />
+                            </div>
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            Suggested: {formatKes(Math.min(availableDepositsFor(e)[0]?.available ?? 0, e.balance))}. You choose the amount before it is applied.
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            <Button size="sm" className="h-7 gap-1 px-2 text-[11px]" disabled={applyBusy} onClick={() => void submitApply(e)}>
+                              {applyBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}
+                              Apply deposit
+                            </Button>
+                            <Button size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={() => setApplyFor(null)}>
+                              Cancel
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <Button size="sm" variant="outline" className="h-7 gap-1 px-2 text-[11px]" onClick={() => startApply(e)}>
+                          <Wallet className="h-3 w-3" /> Apply Payment/Deposit
+                        </Button>
+                      )
+                    )}
                   </div>
                 )
               )}
@@ -578,12 +1389,14 @@ export function ClientBillingSheet({
   userId,
   clientId,
   clientName,
+  userRole,
   open,
   onOpenChange,
 }: {
   userId: string;
   clientId: string;
   clientName: string;
+  userRole?: number;
   open: boolean;
   onOpenChange: (o: boolean) => void;
 }) {
@@ -607,7 +1420,7 @@ export function ClientBillingSheet({
           <SheetDescription>Hours the team worked, costs charged through, and the billable total. KES.</SheetDescription>
         </SheetHeader>
 
-        {open && <ClientBillingBody userId={userId} clientId={clientId} clientName={clientName} />}
+        {open && <ClientBillingBody userId={userId} clientId={clientId} clientName={clientName} userRole={userRole} />}
       </SheetContent>
     </Sheet>
   );
