@@ -6,7 +6,7 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { canSeeBilling } from '@/lib/acl';
-import { billingScopeForUser, canSeeClientBilling } from '@/lib/billing-access';
+import { billingScopeForUser, canSeeBillingRecord } from '@/lib/billing-access';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
 import { buildSimplePdf, type PdfLine } from '@/lib/pdf';
 
@@ -50,7 +50,7 @@ export async function GET(request: Request) {
   });
   if (!deposit || deposit.client.deletedAt) return NextResponse.json({ error: 'Deposit not found.' }, { status: 404 });
   const scope = await billingScopeForUser(user);
-  if (!canSeeClientBilling(scope, deposit.clientId)) {
+  if (!canSeeBillingRecord(scope, deposit)) {
     return NextResponse.json({ error: 'This deposit is outside your billing scope.' }, { status: 403 });
   }
 

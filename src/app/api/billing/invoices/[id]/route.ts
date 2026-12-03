@@ -7,10 +7,10 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { canSeeBilling } from '@/lib/acl';
-import { billingScopeForUser, canSeeClientBilling } from '@/lib/billing-access';
+import { billingScopeForUser, canSeeInvoice } from '@/lib/billing-access';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
 import { writeAudit } from '@/lib/server-audit';
-import { notifyManagement } from '@/lib/notify';
+import { notifyOwners } from '@/lib/notify';
 import { buildSimplePdf, type PdfLine } from '@/lib/pdf';
 
 function kes(value: number): string {
@@ -61,7 +61,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   const invoice = await loadInvoice(id);
   if (!invoice || invoice.client.deletedAt) return NextResponse.json({ error: 'Invoice not found.' }, { status: 404 });
   const scope = await billingScopeForUser(user);
-  if (!canSeeClientBilling(scope, invoice.clientId)) {
+  if (!canSeeInvoice(scope, invoice)) {
     return NextResponse.json({ error: 'This invoice is outside your billing scope.' }, { status: 403 });
   }
 
@@ -150,7 +150,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
   const invoice = await loadInvoice(id);
   if (!invoice || invoice.client.deletedAt) return NextResponse.json({ error: 'Invoice not found.' }, { status: 404 });
   const scope = await billingScopeForUser(user);
-  if (!canSeeClientBilling(scope, invoice.clientId)) {
+  if (!canSeeInvoice(scope, invoice)) {
     return NextResponse.json({ error: 'This invoice is outside your billing scope.' }, { status: 403 });
   }
 
@@ -165,7 +165,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
       data: { status: 'SENT', sentAt: new Date(), sentBy: user.name },
     });
     await writeAudit(user.name, user.role, 'INVOICE_SENT', invoice.client.name, `${invoice.number} marked sent to the client`);
-    await notifyManagement(
+    await notifyOwners(
       `${user.name} sent invoice ${invoice.number} to ${invoice.client.name}.`,
       'INVOICE_SENT',
       user.id,

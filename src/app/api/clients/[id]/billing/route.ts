@@ -36,7 +36,13 @@ import { db } from '@/lib/db';
 import { canComment, canSeeBilling } from '@/lib/acl';
 import { canAccessClientSpace } from '@/lib/matter-access';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
-import { billingScopeForUser, canSeeClientBilling } from '@/lib/billing-access';
+import {
+  billingMatterWhere,
+  billingScopeForUser,
+  canSeeBillingRecord,
+  canSeeClientBilling,
+  canSeeInvoice,
+} from '@/lib/billing-access';
 import { chargeStage } from '@/lib/billing-stage';
 import { writeAudit } from '@/lib/server-audit';
 
@@ -81,11 +87,14 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   if (!canSeeClientBilling(scope, id)) {
     return NextResponse.json({ error: 'This client is outside your billing scope.' }, { status: 403 });
   }
+  // Managers only see the matters in their scope; client-level rows stay
+  // visible to anyone who can see the client. Owners/Admins get no filter.
+  const recordWhere = billingMatterWhere(scope);
 
   const [entries, expenses, deposits, invoices, drafts, matters] = await Promise.all([
     db.timeEntry.findMany({ where: { clientId: id }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
     db.clientExpense.findMany({
-      where: { clientId: id },
+      where: { clientId: id, ...recordWhere },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
       include: {
         matter: { select: { id: true, reference: true, name: true } },
@@ -98,21 +107,25 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
       },
     }),
     db.clientDeposit.findMany({
-      where: { clientId: id },
+      where: { clientId: id, ...recordWhere },
       orderBy: [{ receivedAt: 'desc' }, { createdAt: 'desc' }],
       include: {
         matter: { select: { id: true, reference: true, name: true } },
         applications: {
           include: {
-            clientExpense: { select: { id: true, description: true, type: true, date: true } },
+            clientExpense: { select: { id: true, matterId: true, description: true, type: true, date: true } },
           },
           orderBy: { appliedAt: 'asc' },
         },
       },
     }),
-    db.invoice.findMany({ where: { clientId: id }, orderBy: { createdAt: 'desc' } }),
+    db.invoice.findMany({
+      where: { clientId: id, ...recordWhere },
+      orderBy: { createdAt: 'desc' },
+      include: { expenses: { select: { matterId: true } } },
+    }),
     db.draftCharge.findMany({
-      where: { clientId: id },
+      where: { clientId: id, ...recordWhere },
       select: {
         id: true,
         status: true,
@@ -124,7 +137,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
       },
     }),
     db.matter.findMany({
-      where: { clientId: id },
+      where: { clientId: id, ...(scope.all ? {} : { id: { in: [...scope.matterIds] } }) },
       orderBy: { reference: 'asc' },
       select: { id: true, reference: true, name: true },
     }),
@@ -160,7 +173,12 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
       updatedAt: deposit.updatedAt.toISOString(),
       applied,
       available: money(deposit.amount - applied),
-      applications: deposit.applications.map((application) => ({
+      // A client-level deposit may pay charges on several matters. Keep its
+      // real applied/available totals, but hide application details whose
+      // charge sits outside this manager's scope.
+      applications: deposit.applications
+        .filter((application) => !application.clientExpense || canSeeBillingRecord(scope, { clientId: id, matterId: application.clientExpense.matterId }))
+        .map((application) => ({
         id: application.id,
         depositId: application.depositId,
         clientExpenseId: application.clientExpenseId,
@@ -230,7 +248,11 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   const depositAvailable = money(
     depositRows.reduce((sum, deposit) => sum + deposit.available, 0)
   );
-  const depositApplied = money(depositRows.reduce((sum, deposit) => sum + deposit.applied, 0));
+  // Match the charges actually shown: a scoped manager must not have their
+  // amount due reduced by a client-level deposit spent on a hidden matter.
+  const depositApplied = money(
+    expenseRows.reduce((sum, expense) => sum + expense.depositApplied, 0)
+  );
 
   // Stage summary — derived, never stored, so Billing, the diary and the PDF
   // documents can never disagree about whether a figure is forecast or posted.
@@ -272,7 +294,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
     })),
     expenses: expenseRows,
     deposits: depositRows,
-    invoices: invoices.map((invoice) => ({
+    invoices: invoices.filter((invoice) => canSeeInvoice(scope, invoice)).map((invoice) => ({
       id: invoice.id,
       number: invoice.number,
       from: invoice.from.toISOString(),
@@ -503,6 +525,12 @@ export async function DELETE(request: Request, ctx: { params: Promise<{ id: stri
     if (!allowed) {
       return NextResponse.json({ error: 'You can only remove hours you logged yourself.' }, { status: 403 });
     }
+    if (entry.invoiceId) {
+      return NextResponse.json(
+        { error: 'These hours are frozen on an invoice. Cancel the invoice before removing them.' },
+        { status: 409 }
+      );
+    }
     await db.timeEntry.delete({ where: { id: rowId } });
     await writeAudit(user.name, user.role, 'BILLING_ENTRY_REMOVED', client.name, `Hours removed (${entry.hours}h on ${entry.date.toISOString().slice(0, 10)}, logged by ${entry.loggedBy})`);
     return NextResponse.json({ ok: true });
@@ -515,8 +543,26 @@ export async function DELETE(request: Request, ctx: { params: Promise<{ id: stri
       { status: 403 }
     );
   }
-  const expense = await db.clientExpense.findFirst({ where: { id: rowId, clientId: id } });
+  const expense = await db.clientExpense.findFirst({
+    where: { id: rowId, clientId: id },
+    include: { depositApplications: { where: { reversedAt: null }, select: { amount: true } } },
+  });
   if (!expense) return NextResponse.json({ error: 'Cost entry not found' }, { status: 404 });
+  if (!canSeeBillingRecord(await billingScopeForUser(user), expense)) {
+    return NextResponse.json({ error: 'This cost is outside your billing scope.' }, { status: 403 });
+  }
+  if (expense.invoiceId) {
+    return NextResponse.json(
+      { error: 'This charge is frozen on an invoice. Cancel the invoice before removing it.' },
+      { status: 409 }
+    );
+  }
+  if (expense.depositApplications.length > 0) {
+    return NextResponse.json(
+      { error: 'A deposit is applied to this charge. Unapply it before removing the charge.' },
+      { status: 409 }
+    );
+  }
   await db.clientExpense.delete({ where: { id: rowId } });
   await writeAudit(user.name, user.role, 'BILLING_ENTRY_REMOVED', client.name, `Cost removed (${expense.type.replace('_', ' ').toLowerCase()} — KES ${expense.amount.toLocaleString('en-KE')})`);
   return NextResponse.json({ ok: true });
@@ -596,6 +642,12 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
     if (changes.length === 0) {
       return NextResponse.json({ ok: true, changed: false, entry: { id: entry.id, date: entry.date.toISOString(), hours: entry.hours, description: entry.description } });
     }
+    if (entry.invoiceId) {
+      return NextResponse.json(
+        { error: 'These hours are frozen on an invoice. Cancel the invoice before editing them.' },
+        { status: 409 }
+      );
+    }
 
     const updated = await db.timeEntry.update({
       where: { id: rowId },
@@ -625,8 +677,14 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
       { status: 403 }
     );
   }
-  const expense = await db.clientExpense.findFirst({ where: { id: rowId, clientId: id } });
+  const expense = await db.clientExpense.findFirst({
+    where: { id: rowId, clientId: id },
+    include: { depositApplications: { where: { reversedAt: null }, select: { amount: true } } },
+  });
   if (!expense) return NextResponse.json({ error: 'Cost entry not found' }, { status: 404 });
+  if (!canSeeBillingRecord(await billingScopeForUser(user), expense)) {
+    return NextResponse.json({ error: 'This cost is outside your billing scope.' }, { status: 403 });
+  }
 
   const changes: string[] = [];
   let date = expense.date;
@@ -665,6 +723,23 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
 
   if (changes.length === 0) {
     return NextResponse.json({ ok: true, changed: false, expense });
+  }
+
+  // A posted charge that is already frozen on an invoice or paid by a deposit
+  // is not a free-standing row any more: editing it would silently rewrite an
+  // issued document or break the deposit's applied balance.
+  if (expense.invoiceId) {
+    return NextResponse.json(
+      { error: 'This charge is frozen on an invoice. Cancel the invoice before editing it.' },
+      { status: 409 }
+    );
+  }
+  const applied = expense.depositApplications.reduce((sum, application) => sum + application.amount, 0);
+  if (amount + 0.004 < applied) {
+    return NextResponse.json(
+      { error: `A deposit of KES ${money(applied).toLocaleString('en-KE')} is applied. Unapply it before lowering the charge.` },
+      { status: 409 }
+    );
   }
 
   const updated = await db.clientExpense.update({

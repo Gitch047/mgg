@@ -11,10 +11,16 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { canSeeBilling } from '@/lib/acl';
-import { billingScopeForUser, canSeeClientBilling, canSeeMatterBilling } from '@/lib/billing-access';
+import {
+  billingMatterWhere,
+  billingScopeForUser,
+  canSeeClientBilling,
+  canSeeInvoice,
+  canSeeMatterBilling,
+} from '@/lib/billing-access';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
 import { writeAudit } from '@/lib/server-audit';
-import { notifyManagement } from '@/lib/notify';
+import { notifyOwners } from '@/lib/notify';
 import { nairobiDateKey, parseNairobiDateKey } from '@/lib/nairobi-date';
 
 const money = (n: number) => Math.round(n * 100) / 100;
@@ -45,15 +51,22 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   }
 
   const invoices = await db.invoice.findMany({
-    where: { clientId: id },
+    where: { clientId: id, ...billingMatterWhere(scope) },
     orderBy: { createdAt: 'desc' },
     include: {
       matter: { select: { id: true, reference: true, name: true } },
       _count: { select: { expenses: true, timeEntries: true } },
+      expenses: { select: { matterId: true } },
     },
   });
 
-  return NextResponse.json({ invoices });
+  // A client-wide invoice may freeze lines from several matters. Hide it from
+  // a manager who cannot see every one of those lines.
+  return NextResponse.json({
+    invoices: invoices
+      .filter((invoice) => canSeeInvoice(scope, invoice))
+      .map(({ expenses: _expenses, ...invoice }) => invoice),
+  });
 }
 
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -100,7 +113,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       clientId: id,
       invoiceId: null,
       date: { gte: from, lte: to },
-      ...(matterId ? { matterId } : {}),
+      ...(matterId ? { matterId } : billingMatterWhere(scope)),
     },
     orderBy: { date: 'asc' },
     include: {
@@ -188,7 +201,9 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     client.name,
     `${invoice.number} — ${fromKey} to ${toKey}: ${expenses.length} posted charge(s), ${entries.length} hours, fees KES ${totalFees.toLocaleString('en-KE')}, costs KES ${totalCosts.toLocaleString('en-KE')}, deposit applied KES ${depositApplied.toLocaleString('en-KE')}, due KES ${amountDue.toLocaleString('en-KE')}`
   );
-  await notifyManagement(
+  // Invoice number and amount are money. Only Owners/Admins (and the actor's
+  // own confirmation toast) should learn about one outside their scope.
+  await notifyOwners(
     `${user.name} issued invoice ${invoice.number} for ${client.name}: ${amountDue.toLocaleString('en-KE')} KES due.`,
     'INVOICE_ISSUED',
     user.id,

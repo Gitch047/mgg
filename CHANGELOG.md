@@ -6,6 +6,51 @@ lives in `CHANGES-GOOGLE-AUTH-AND-SETUP.md`.
 
 ---
 
+## 2026-12-03 — v6.43: the billing ledger, completion confirmation and scoped money
+
+- **Every charge has one derived stage.** `src/lib/billing-stage.ts` reads the
+  calendar date and the draft decision to label a charge Forecast, Overdue
+  Forecast, Awaiting Confirmation, Ready to Approve, Posted, Not Billable or
+  Manual Proposal. The stage is never stored, so Billing, the diary and the PDFs
+  cannot disagree about whether money is forecast, incurred or posted.
+- **Completion is a two-key decision.** The assignee proposes a completed date;
+  an Owner or Admin confirms it, or sends it back with a note. Only a confirmed
+  completion makes an ARO draft approvable. Re-proposing a confirmed date is
+  blocked, and every action is audited and notified.
+- **Payment/Deposit is an explicit ledger.** Deposits and charges are separate
+  balances. An Owner/Admin records a Payment/Deposit (positive) or refund
+  (negative), corrects a mistyped row in place, and applies money to a posted
+  charge only through a separate audited application. Unapplying restores both
+  balances and keeps the history; approving a draft never consumes client money
+  automatically. Applying KES 30,000 to a KES 50,000 charge leaves KES 20,000
+  due; an unused KES 60,000 deposit keeps KES 30,000 available after the same
+  application.
+- **Four client documents, one desk.** The billing dialog now has exactly four
+  horizontal outputs: **Proposal/Forecast Sheet** (draft, not an invoice),
+  **Invoice**, **Deposit Receipt** and **Statement**. Invoices freeze posted
+  charges and uninvoiced hours, less deposits already applied, and carry a
+  unique number, sent/cancel tracking and an unbilled-charge queue. A cancelled
+  invoice returns its rows to that queue without deleting its history.
+- **Matter-level visibility.** The matter fee dialog shows forecast, overdue,
+  confirmation and approval stages, posted and unbilled charges, amount due,
+  invoices, and matter/on-account deposit balances without leaving the matter.
+- **Department management.** Seven departments are seeded and Owner/Admin can
+  add, edit and archive them from the sidebar; archived rows stop taking new
+  work but keep their history.
+- **Notifications deep-link.** Bell rows route to the exact calendar date or
+  billing invoice that raised them instead of opening an undifferentiated list.
+- **Money scope is enforced on every read.** Owners and Admins see the firm
+  wide; managers see only the matters they are responsible for or hold a live
+  grant on. Ledger lists, statements, proposals, deposits, receipt and invoice
+  PDFs, invoice send/cancel, and the calendar's ARO cue all filter by that
+  scope. A client-wide invoice is hidden from a manager unless every frozen line
+  is inside their scope, and a deposit's matter cannot be changed while live
+  applications still pay the old matter's charges.
+- **Verification.** `npx tsc --noEmit`, `npx eslint .` and `npx next build`
+  pass on this release.
+
+---
+
 ## 2026-12-01 — ARO prices the diary, and Billing becomes a review desk
 
 - **One pricing engine.** Calendar dates now price from the matter's ARO rule

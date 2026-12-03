@@ -122,6 +122,43 @@ export function canSeeBillingRecord(
   return scope.clientIds.has(record.clientId);
 }
 
+export interface BillingMatterWhere {
+  OR?: ({ matterId: null } | { matterId: { in: string[] } })[];
+}
+
+/**
+ * Prisma where-fragment for money rows that may be client-level or matter-level.
+ * Client-level rows (matterId null) are readable by anyone who can see the
+ * client; a matter row requires that matter in scope. Owners/Admins get no
+ * filter. Use this on every list/aggregate query so a manager with one matter
+ * grant never sees another matter's charges, deposits or invoices.
+ */
+export function billingMatterWhere(scope: BillingScope): BillingMatterWhere {
+  if (scope.all) return {};
+  return { OR: [{ matterId: null }, { matterId: { in: [...scope.matterIds] } }] };
+}
+
+/**
+ * An invoice is one money document, but its frozen lines may come from several
+ * matters. A scoped manager may only see the invoice when every line is in
+ * scope too — otherwise a client-wide invoice would leak another matter's
+ * charges simply because the invoice header is client-level.
+ */
+export function canSeeInvoice(
+  scope: BillingScope,
+  invoice: {
+    clientId: string;
+    matterId?: string | null;
+    expenses?: Array<{ matterId: string | null }>;
+  }
+): boolean {
+  if (!canSeeBillingRecord(scope, invoice)) return false;
+  if (scope.all) return true;
+  return (invoice.expenses ?? []).every((expense) =>
+    canSeeBillingRecord(scope, { clientId: invoice.clientId, matterId: expense.matterId })
+  );
+}
+
 /** Empty scope for lower roles — kept explicit so routes can answer zero rows. */
 export function emptyBillingScope(): BillingScope {
   return EMPTY_SCOPE();

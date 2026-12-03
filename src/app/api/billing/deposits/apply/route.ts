@@ -50,6 +50,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Enter an amount greater than zero.' }, { status: 400 });
   }
   const amount = money(rawAmount);
+  if (amount <= 0) return NextResponse.json({ error: 'Enter an amount of at least KES 0.01.' }, { status: 400 });
 
   const [deposit, expense] = await Promise.all([
     db.clientDeposit.findUnique({

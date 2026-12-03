@@ -9,7 +9,7 @@ import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { canSeeBilling } from '@/lib/acl';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
-import { billingScopeForUser } from '@/lib/billing-access';
+import { billingMatterWhere, billingScopeForUser } from '@/lib/billing-access';
 
 const money = (n: number) => Math.round(n * 100) / 100;
 
@@ -26,6 +26,7 @@ export async function GET(request: Request) {
   }
 
   const scope = await billingScopeForUser(user);
+  const recordWhere = billingMatterWhere(scope);
   const clients = await db.client.findMany({
     where: {
       deletedAt: null,
@@ -37,12 +38,14 @@ export async function GET(request: Request) {
       hourlyRate: true,
       timeEntries: { select: { hours: true, rateAtEntry: true } },
       expenses: {
+        where: recordWhere,
         select: {
           amount: true,
           depositApplications: { where: { reversedAt: null }, select: { amount: true } },
         },
       },
       deposits: {
+        where: recordWhere,
         select: {
           amount: true,
           applications: { where: { reversedAt: null }, select: { amount: true } },
@@ -57,11 +60,21 @@ export async function GET(request: Request) {
     // Same snapshot-honoring math as the per-client ledger.
     const fees = c.timeEntries.reduce((s, e) => s + e.hours * (e.rateAtEntry ?? c.hourlyRate ?? 0), 0);
     const costs = c.expenses.reduce((s, e) => s + e.amount, 0);
-    const depositApplied = c.deposits.reduce(
+    // Applied money that counts against THIS manager's visible charges comes
+    // from those charges' own applications. A client-level deposit may also be
+    // applied to another matter; that part is hidden, so it must not silently
+    // reduce this manager's amount due.
+    const depositApplied = c.expenses.reduce(
+      (sum, expense) => sum + expense.depositApplications.reduce((inner, application) => inner + application.amount, 0),
+      0
+    );
+    // Available money is still the deposit's real balance across every live
+    // application, because a client-level deposit is client money.
+    const liveDepositApplications = c.deposits.reduce(
       (sum, deposit) => sum + deposit.applications.reduce((inner, application) => inner + application.amount, 0),
       0
     );
-    const depositAvailable = c.deposits.reduce((sum, deposit) => sum + deposit.amount, 0) - depositApplied;
+    const depositAvailable = c.deposits.reduce((sum, deposit) => sum + deposit.amount, 0) - liveDepositApplications;
     const total = fees + costs;
     return {
       id: c.id,

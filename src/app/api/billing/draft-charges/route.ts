@@ -343,6 +343,9 @@ export async function PATCH(request: Request) {
       const expense = await tx.clientExpense.create({
         data: {
           clientId: charge.clientId,
+          // Keep the matter: an earmarked deposit may only pay this matter's
+          // charges, and a matter invoice must be able to freeze this row.
+          matterId: charge.matterId,
           type: charge.expenseType,
           description: `${charge.costLine?.label ?? charge.calendarEvent?.title ?? charge.expenseType}${charge.costLine?.citation ? ` — ${charge.costLine.citation}` : ''}${note ? ` — ${note}` : ''}`,
           amount: finalAmount,

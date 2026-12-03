@@ -5,7 +5,7 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { canSeeBilling } from '@/lib/acl';
-import { billingScopeForUser, canSeeClientBilling } from '@/lib/billing-access';
+import { billingMatterWhere, billingScopeForUser, canSeeClientBilling } from '@/lib/billing-access';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
 import { chargeStage, stageLabel, type ChargeStage } from '@/lib/billing-stage';
 import { buildSimplePdf, type PdfLine } from '@/lib/pdf';
@@ -64,9 +64,10 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'This client is outside your billing scope.' }, { status: 403 });
   }
 
+  const recordWhere = billingMatterWhere(scope);
   const [drafts, deposits] = await Promise.all([
     db.draftCharge.findMany({
-      where: { clientId, status: 'PENDING' },
+      where: { clientId, status: 'PENDING', ...recordWhere },
       orderBy: [{ createdAt: 'asc' }],
       include: {
         matter: { select: { id: true, reference: true, name: true } },
@@ -77,7 +78,7 @@ export async function GET(request: Request) {
       },
     }),
     db.clientDeposit.findMany({
-      where: { clientId },
+      where: { clientId, ...recordWhere },
       select: { amount: true, applications: { where: { reversedAt: null }, select: { amount: true } } },
     }),
   ]);

@@ -13,7 +13,12 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { canManageDeposits, canSeeBilling } from '@/lib/acl';
-import { billingScopeForUser, canSeeClientBilling } from '@/lib/billing-access';
+import {
+  billingMatterWhere,
+  billingScopeForUser,
+  canSeeBillingRecord,
+  canSeeClientBilling,
+} from '@/lib/billing-access';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
 import { writeAudit } from '@/lib/server-audit';
 
@@ -59,7 +64,7 @@ async function depositScope(user: Awaited<ReturnType<typeof getUserFromRequest>>
   if (!canSeeClientBilling(scope, clientId)) {
     return { error: NextResponse.json({ error: 'This client is outside your billing scope.' }, { status: 403 }) };
   }
-  return { user };
+  return { user, scope };
 }
 
 function depositPayload(deposit: {
@@ -89,9 +94,15 @@ function depositPayload(deposit: {
     reversedAt: Date | null;
     reversedBy: string | null;
     reversalReason: string | null;
-    clientExpense?: { id: string; description: string | null; type: string; date: Date } | null;
+    clientExpense?: {
+      id: string;
+      matterId: string | null;
+      description: string | null;
+      type: string;
+      date: Date;
+    } | null;
   }>;
-}) {
+}, canSeeApplication: (matterId: string | null) => boolean = () => true) {
   const applied = money(
     deposit.applications
       .filter((application) => application.reversedAt === null)
@@ -114,7 +125,13 @@ function depositPayload(deposit: {
     updatedAt: deposit.updatedAt.toISOString(),
     applied,
     available: money(deposit.amount - applied),
-    applications: deposit.applications.map((application) => ({
+    // A client-level deposit may be applied to charges on any matter. Show a
+    // scoped manager only the applications whose charge is also in scope; the
+    // applied/available totals still use every live application because that
+    // is the deposit's real balance.
+    applications: deposit.applications
+      .filter((application) => !application.clientExpense || canSeeApplication(application.clientExpense.matterId))
+      .map((application) => ({
       id: application.id,
       depositId: application.depositId,
       clientExpenseId: application.clientExpenseId,
@@ -148,18 +165,24 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   if (!client) return NextResponse.json({ error: 'Client not found.' }, { status: 404 });
 
   const deposits = await db.clientDeposit.findMany({
-    where: { clientId: id },
+    where: { clientId: id, ...billingMatterWhere(auth.scope) },
     orderBy: [{ receivedAt: 'desc' }, { createdAt: 'desc' }],
     include: {
       matter: { select: { id: true, reference: true, name: true } },
       applications: {
-        include: { clientExpense: { select: { id: true, description: true, type: true, date: true } } },
+        include: {
+          clientExpense: { select: { id: true, matterId: true, description: true, type: true, date: true } },
+        },
         orderBy: { appliedAt: 'asc' },
       },
     },
   });
 
-  return NextResponse.json({ deposits: deposits.map(depositPayload) });
+  return NextResponse.json({
+    deposits: deposits.map((deposit) =>
+      depositPayload(deposit, (matterId) => canSeeBillingRecord(auth.scope, { clientId: id, matterId }))
+    ),
+  });
 }
 
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -184,6 +207,9 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     return NextResponse.json({ error: 'Enter a deposit or refund amount greater than zero.' }, { status: 400 });
   }
   const amount = kind === 'refund' ? -money(rawAmount) : money(rawAmount);
+  if (amount === 0) {
+    return NextResponse.json({ error: 'Enter a deposit or refund amount of at least KES 0.01.' }, { status: 400 });
+  }
   const receivedAt = normalizeDay(body?.receivedAt ?? body?.date ?? new Date().toISOString());
   if (!receivedAt) return NextResponse.json({ error: 'Pick a valid date received.' }, { status: 400 });
   const method = methodOrNull(body?.method);
@@ -204,8 +230,11 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   }
 
   if (kind === 'refund') {
+    // A refund draws only from the same earmark it is recorded against: an
+    // on-account refund cannot empty another matter's deposit, and a matter
+    // refund cannot take money held for a different matter.
     const deposits = await db.clientDeposit.findMany({
-      where: { clientId: id },
+      where: { clientId: id, matterId: matterId ?? null },
       select: { amount: true, applications: { where: { reversedAt: null }, select: { amount: true } } },
     });
     const available = deposits.reduce(
@@ -215,7 +244,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     );
     if (rawAmount > available + 0.004) {
       return NextResponse.json(
-        { error: `Only ${money(available).toLocaleString('en-KE')} is available to refund.` },
+        { error: `Only ${money(available).toLocaleString('en-KE')} is available to refund ${matterId ? 'on that matter' : 'on account'}.` },
         { status: 409 }
       );
     }
@@ -236,7 +265,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     include: {
       matter: { select: { id: true, reference: true, name: true } },
       applications: {
-        include: { clientExpense: { select: { id: true, description: true, type: true, date: true } } },
+        include: { clientExpense: { select: { id: true, matterId: true, description: true, type: true, date: true } } },
       },
     },
   });
@@ -276,7 +305,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     include: {
       matter: { select: { id: true, reference: true, name: true } },
       applications: {
-        include: { clientExpense: { select: { id: true, description: true, type: true, date: true } } },
+        include: { clientExpense: { select: { id: true, matterId: true, description: true, type: true, date: true } } },
       },
     },
   });
@@ -336,8 +365,20 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
       if (!matter) return NextResponse.json({ error: 'Matter not found.' }, { status: 404 });
       if (matter.clientId !== id) return NextResponse.json({ error: 'That matter belongs to a different client.' }, { status: 400 });
     }
+    if (next !== deposit.matterId) {
+      // A live application paid a charge of the OLD earmark. Moving the deposit
+      // to another matter would leave money earmarked elsewhere paying that
+      // charge, so the invariant is enforced here: unapply first, then move.
+      const live = deposit.applications.some((application) => application.reversedAt === null);
+      if (live) {
+        return NextResponse.json(
+          { error: 'This deposit is already applied to posted charges. Unapply those applications before changing its matter.' },
+          { status: 409 }
+        );
+      }
+      changes.push('matter changed');
+    }
     matterId = next;
-    if (next !== deposit.matterId) changes.push('matter changed');
   }
 
   if (changes.length === 0) return NextResponse.json({ deposit: depositPayload(deposit), changed: false });
@@ -356,7 +397,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     include: {
       matter: { select: { id: true, reference: true, name: true } },
       applications: {
-        include: { clientExpense: { select: { id: true, description: true, type: true, date: true } } },
+        include: { clientExpense: { select: { id: true, matterId: true, description: true, type: true, date: true } } },
       },
     },
   });

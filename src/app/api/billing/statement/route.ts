@@ -8,7 +8,7 @@ import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { canSeeBilling } from '@/lib/acl';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
-import { billingScopeForUser, canSeeClientBilling } from '@/lib/billing-access';
+import { billingMatterWhere, billingScopeForUser, canSeeClientBilling } from '@/lib/billing-access';
 import { nairobiDateKey, parseNairobiDateKey } from '@/lib/nairobi-date';
 import { buildSimplePdf, type PdfLine } from '@/lib/pdf';
 
@@ -70,9 +70,10 @@ export async function GET(request: Request) {
 
   const from = new Date(`${fromKey}T00:00:00.000Z`);
   const to = new Date(`${toKey}T23:59:59.999Z`);
+  const recordWhere = billingMatterWhere(scope);
   const [expenses, entries, deposits, allExpenses, allDeposits] = await Promise.all([
     db.clientExpense.findMany({
-      where: { clientId, date: { gte: from, lte: to } },
+      where: { clientId, date: { gte: from, lte: to }, ...recordWhere },
       orderBy: { date: 'asc' },
       include: {
         depositApplications: { where: { reversedAt: null }, select: { amount: true } },
@@ -84,20 +85,20 @@ export async function GET(request: Request) {
       orderBy: { date: 'asc' },
     }),
     db.clientDeposit.findMany({
-      where: { clientId, receivedAt: { gte: from, lte: to } },
+      where: { clientId, receivedAt: { gte: from, lte: to }, ...recordWhere },
       orderBy: { receivedAt: 'asc' },
     }),
     // Whole-ledger balances are shown so the statement is a true account view,
     // not just a period slice with no context.
     db.clientExpense.findMany({
-      where: { clientId },
+      where: { clientId, ...recordWhere },
       select: {
         amount: true,
         depositApplications: { where: { reversedAt: null }, select: { amount: true } },
       },
     }),
     db.clientDeposit.findMany({
-      where: { clientId },
+      where: { clientId, ...recordWhere },
       select: {
         amount: true,
         applications: { where: { reversedAt: null }, select: { amount: true } },
@@ -111,7 +112,7 @@ export async function GET(request: Request) {
       date: entry.date,
       description: entry.description?.trim() || `${entry.hours} hour(s) logged by ${entry.loggedBy}`,
       category: 'Professional fees',
-      debit: Math.round(entry.hours * (entry.rateAtEntry ?? 0) * 100) / 100,
+      debit: Math.round(entry.hours * (entry.rateAtEntry ?? client.hourlyRate ?? 0) * 100) / 100,
       credit: 0,
     })),
     ...expenses.map((expense) => {
@@ -137,19 +138,27 @@ export async function GET(request: Request) {
   ].sort((left, right) => left.date.getTime() - right.date.getTime());
 
   const hours = entries.reduce((sum, entry) => sum + entry.hours, 0);
-  const fees = entries.reduce((sum, entry) => sum + entry.hours * (entry.rateAtEntry ?? 0), 0);
+  const fees = entries.reduce((sum, entry) => sum + entry.hours * (entry.rateAtEntry ?? client.hourlyRate ?? 0), 0);
   const costs = expenses.reduce((sum, expense) => sum + expense.amount, 0);
   const periodDeposits = Math.round(deposits.reduce((sum, deposit) => sum + deposit.amount, 0) * 100) / 100;
 
   const allEntries = await db.timeEntry.findMany({ where: { clientId }, select: { hours: true, rateAtEntry: true } });
-  const ledgerFees = allEntries.reduce((sum, entry) => sum + entry.hours * (entry.rateAtEntry ?? 0), 0);
+  const ledgerFees = allEntries.reduce((sum, entry) => sum + entry.hours * (entry.rateAtEntry ?? client.hourlyRate ?? 0), 0);
   const ledgerCosts = allExpenses.reduce((sum, expense) => sum + expense.amount, 0);
-  const ledgerApplied = allDeposits.reduce(
+  // Applied money that reduces THIS manager's visible charges is the money
+  // applied to those charges. Deposit balance stays true across every live
+  // application, because a client-level deposit is client money.
+  const ledgerApplied = allExpenses.reduce(
+    (sum, expense) =>
+      sum + expense.depositApplications.reduce((inner, application) => inner + application.amount, 0),
+    0
+  );
+  const ledgerApplications = allDeposits.reduce(
     (sum, deposit) => sum + deposit.applications.reduce((inner, application) => inner + application.amount, 0),
     0
   );
   const ledgerDepositReceived = allDeposits.reduce((sum, deposit) => sum + deposit.amount, 0);
-  const ledgerDepositAvailable = ledgerDepositReceived - ledgerApplied;
+  const ledgerDepositAvailable = ledgerDepositReceived - ledgerApplications;
   const amountDue = Math.round((ledgerFees + ledgerCosts - ledgerApplied) * 100) / 100;
 
   const statementRef = `MGG-${toKey.replace(/-/g, '')}-${client.id.slice(-6).toUpperCase()}`;

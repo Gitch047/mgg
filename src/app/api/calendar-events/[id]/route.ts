@@ -20,6 +20,7 @@ import {
 } from '@/lib/acl';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
 import { canAccessCalendarEvent } from '@/lib/matter-access';
+import { billingScopeForUser, canSeeBillingRecord } from '@/lib/billing-access';
 import { writeAudit } from '@/lib/server-audit';
 import { notifyActor, notifyGroupAndActor, notifyOwners, notifyUser } from '@/lib/notify';
 import { stampRows } from '@/lib/recycle';
@@ -97,6 +98,8 @@ const EVENT_INCLUDE = {
     orderBy: { createdAt: 'asc' as const },
     select: {
       id: true,
+      clientId: true,
+      matterId: true,
       status: true,
       source: true,
       amount: true,
@@ -183,13 +186,21 @@ async function toClientEvent(event: IncludedEvent, userRole: number, userId: str
   const master = canSeeMasterCalendar(userRole);
   const granted =
     !master && event.assignedToId !== userId ? await hasEventGrant(userId, event.id) : false;
+  // Money follows billing scope, not merely "can open the calendar date". A
+  // manager assigned to a date on a matter they are not responsible for still
+  // sees the date, but not its ARO figure.
+  let draftCharges: IncludedEvent['draftCharges'] | undefined;
+  if (canSeeBilling(userRole)) {
+    const scope = await billingScopeForUser({ id: userId, role: userRole });
+    draftCharges = event.draftCharges.filter((draft) => canSeeBillingRecord(scope, draft));
+  }
   return {
     ...event,
     // Notes stay human text; prepLeadDays carries the automatic/manual fact.
     // Only the assignee id is private here.
     prepEvents: event.prepEvents.map(({ assignedToId: _assignedToId, ...rest }) => rest),
-    // The ARO figure is money: show it only to a role that may see billing.
-    ...(canSeeBilling(userRole) ? { draftCharges: event.draftCharges } : {}),
+    // The ARO figure is money: show it only when billing scope covers it.
+    ...(draftCharges !== undefined ? { draftCharges } : {}),
     meetingUrl: master || event.assignedToId === userId || granted ? event.meetingUrl : null,
     workMaterials: event.workMaterials.filter(
       (material) =>

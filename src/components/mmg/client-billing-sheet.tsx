@@ -981,7 +981,7 @@ export function ClientBillingBody({
                               <Pencil className="h-3 w-3" /> Correct
                             </Button>
                           )}
-                          {canManageMoney && deposit.available === deposit.amount && (
+                          {canManageMoney && deposit.applications.length === 0 && (
                             <Button size="sm" variant="ghost" className="h-7 gap-1 px-2 text-[11px] text-destructive" disabled={depositBusy} onClick={() => void removeDeposit(deposit)}>
                               <Trash2 className="h-3 w-3" /> Remove
                             </Button>

@@ -286,6 +286,10 @@ There are still **six roles**. Work material does not become a seventh role.
 | See “not needed” entries | Owner and Admin on the dashboard |
 | Check/verify work material | Manager, Owner, Admin |
 | Permanently delete work material | Owner and Admin only |
+| Confirm a proposed calendar completion | Owner and Admin |
+| Record, correct, apply, unapply or refund a Payment/Deposit | Owner and Admin |
+| Issue, send or cancel an invoice | Manager, Owner, Admin (within billing scope) |
+| Edit ARO rules or manage departments | Owner and Admin |
 | Outside brief user | Only if invited to that resource with “add brief material” permission |
 
 Outside users do not get checking rights, billing rights or a personal
@@ -317,6 +321,37 @@ The flow is:
    approved, posted charges only, never pending drafts
 
 Registry visits by clerks and departments must be handled the same way.
+
+### v6.43 additions
+
+- **Completion confirmation.** Marking an ACTUAL date completed proposes it;
+  an Owner or Admin confirms or sends it back with a note. Only a confirmed
+  completion makes the ARO draft approvable. A status change alone never posts
+  money.
+- **Derived stages.** Each draft is shown as Forecast, Overdue Forecast,
+  Awaiting Confirmation, Ready to Approve, Posted, Not Billable or Manual
+  Proposal. Scheduled dates carry forecast figures; completed dates carry
+  incurred figures; only approved drafts are posted.
+- **Payment/Deposit is an explicit ledger.** Deposits and charges are separate
+  balances. A deposit reduces the amount due only after an Owner/Admin applies
+  it to a posted charge. Apply, unapply, correct and refund actions are audited;
+  approving a draft never consumes client money automatically. A matter-earmarked
+  deposit may only pay that matter's charges, and its matter cannot be changed
+  while live applications exist.
+- **Four client documents.** Billing offers exactly four horizontal outputs:
+  **Proposal/Forecast Sheet** (marked DRAFT — NOT AN INVOICE), **Invoice**,
+  **Deposit Receipt** and **Statement**. The statement lists posted ledger
+  activity only; invoices freeze posted charges and uninvoiced hours, less
+  deposits explicitly applied, and show the amount due.
+- **Invoice lifecycle.** Only posted/approved charges can be invoiced. An
+  invoice carries a unique number, sent tracking, and a cancel action that
+  returns its rows to the unbilled queue without deleting its history. Forecast
+  or incurred drafts cannot be invoiced.
+- **Money scope.** Owner/Admin see the firm-wide ledger. Managers see only the
+  matters they are responsible for or hold a live grant on, including ledger
+  rows, statements, proposals, deposits, receipt and invoice PDFs, invoice
+  send/cancel, and the calendar's ARO cue. A client-wide invoice is visible to a
+  manager only when every frozen line is inside their scope.
 
 This follows the same rule as the AI work: propose first, then get human
 confirmation.
