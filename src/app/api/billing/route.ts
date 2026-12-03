@@ -10,6 +10,8 @@ import { db } from '@/lib/db';
 import { canSeeBilling } from '@/lib/acl';
 import { getUserFromRequest, humanRole } from '@/lib/server-auth';
 import { billingMatterWhere, billingScopeForUser } from '@/lib/billing-access';
+import { chargeStage, type ChargeStage } from '@/lib/billing-stage';
+import { reconcileVisibleCalendarDrafts } from '@/lib/billing-pricing';
 
 const money = (n: number) => Math.round(n * 100) / 100;
 
@@ -27,6 +29,16 @@ export async function GET(request: Request) {
 
   const scope = await billingScopeForUser(user);
   const recordWhere = billingMatterWhere(scope);
+
+  // Version 6.44 — a diary date belongs in the firm snapshot even before it is
+  // approved. Backfill any missing drafts (seeded/imported dates) so the
+  // forecast below is complete; only the untouched pending rows are refreshed.
+  await reconcileVisibleCalendarDrafts({
+    clientIds: scope.all ? undefined : [...scope.clientIds],
+    user,
+    missingOnly: true,
+  }).catch(() => undefined);
+
   const clients = await db.client.findMany({
     where: {
       deletedAt: null,
@@ -55,6 +67,47 @@ export async function GET(request: Request) {
     orderBy: { name: 'asc' },
   });
 
+  // Forecast/queue rows are read from the SAME drafts the client ledger shows.
+  // Posted drafts are excluded from the pipeline totals because the posted
+  // ClientExpense is already counted in fees/costs below.
+  const drafts = await db.draftCharge.findMany({
+    where: {
+      clientId: { in: clients.map((client) => client.id) },
+      ...recordWhere,
+    },
+    select: {
+      clientId: true,
+      amount: true,
+      status: true,
+      source: true,
+      createdAt: true,
+      calendarEvent: {
+        select: { date: true, status: true, completionProposedAt: true, completionConfirmedAt: true },
+      },
+    },
+  });
+
+  const emptyStages = () => ({
+    forecast: 0,
+    overdueForecast: 0,
+    awaitingConfirmation: 0,
+    readyToApprove: 0,
+    manualProposal: 0,
+    notBillable: 0,
+  });
+  const stagesByClient = new Map<string, ReturnType<typeof emptyStages>>();
+  for (const draft of drafts) {
+    const stages = stagesByClient.get(draft.clientId) ?? emptyStages();
+    const stage: ChargeStage = chargeStage(draft);
+    if (stage === 'FORECAST') stages.forecast += draft.amount;
+    else if (stage === 'OVERDUE_FORECAST') stages.overdueForecast += draft.amount;
+    else if (stage === 'AWAITING_CONFIRMATION') stages.awaitingConfirmation += draft.amount;
+    else if (stage === 'READY_TO_APPROVE') stages.readyToApprove += draft.amount;
+    else if (stage === 'MANUAL_PROPOSAL') stages.manualProposal += draft.amount;
+    else if (stage === 'NOT_BILLABLE') stages.notBillable += draft.amount;
+    stagesByClient.set(draft.clientId, stages);
+  }
+
   const rows = clients.map((c) => {
     const hours = c.timeEntries.reduce((s, e) => s + e.hours, 0);
     // Same snapshot-honoring math as the per-client ledger.
@@ -76,6 +129,9 @@ export async function GET(request: Request) {
     );
     const depositAvailable = c.deposits.reduce((sum, deposit) => sum + deposit.amount, 0) - liveDepositApplications;
     const total = fees + costs;
+    const stages = stagesByClient.get(c.id) ?? emptyStages();
+    const forecast = stages.forecast + stages.overdueForecast;
+    const incurred = stages.awaitingConfirmation + stages.readyToApprove;
     return {
       id: c.id,
       name: c.name,
@@ -84,6 +140,10 @@ export async function GET(request: Request) {
       fees: money(fees),
       costs: money(costs),
       total: money(total),
+      forecast: money(forecast),
+      incurred: money(incurred),
+      readyToApprove: money(stages.readyToApprove),
+      proposed: money(forecast + incurred + stages.manualProposal),
       depositAvailable: money(depositAvailable),
       depositApplied: money(depositApplied),
       amountDue: money(total - depositApplied),
@@ -96,6 +156,10 @@ export async function GET(request: Request) {
       fees: money(rows.reduce((s, r) => s + r.fees, 0)),
       costs: money(rows.reduce((s, r) => s + r.costs, 0)),
       total: money(rows.reduce((s, r) => s + r.total, 0)),
+      forecast: money(rows.reduce((s, r) => s + r.forecast, 0)),
+      incurred: money(rows.reduce((s, r) => s + r.incurred, 0)),
+      readyToApprove: money(rows.reduce((s, r) => s + r.readyToApprove, 0)),
+      proposed: money(rows.reduce((s, r) => s + r.proposed, 0)),
       depositAvailable: money(rows.reduce((s, r) => s + r.depositAvailable, 0)),
       depositApplied: money(rows.reduce((s, r) => s + r.depositApplied, 0)),
       amountDue: money(rows.reduce((s, r) => s + r.amountDue, 0)),

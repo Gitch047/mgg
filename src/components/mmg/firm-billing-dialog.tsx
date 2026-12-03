@@ -62,6 +62,7 @@ function ClientRow({ row, onOpenClient }: { row: BillingSummaryRow; onOpenClient
           {row.hours.toLocaleString('en-KE')}h
           {row.hourlyRate !== null ? <> · {formatKes(row.hourlyRate)}/hr</> : ' · no rate set'}
           {row.costs > 0 ? <> · costs {formatKes(row.costs)}</> : null}
+          {row.proposed > 0 ? <> · forecast {formatKes(row.proposed)}</> : null}
         </p>
       </div>
       <span className="shrink-0 text-sm font-semibold tabular-nums">{formatKes(row.total)}</span>
@@ -165,7 +166,7 @@ function FirmBillingPanel({
             <h3 className="text-sm font-semibold">Firm totals</h3>
             <span className="rounded border bg-card px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">live</span>
           </div>
-          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-4">
             <div className="rounded-md bg-card p-3 shadow-sm">
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <Clock className="h-3.5 w-3.5" /> Hours logged
@@ -183,6 +184,15 @@ function FirmBillingPanel({
                 <Receipt className="h-3.5 w-3.5" /> Costs charged
               </div>
               <div className="mt-1 text-xl font-semibold tabular-nums">{formatKes(data.totals.costs)}</div>
+            </div>
+            <div className="rounded-md bg-card p-3 shadow-sm">
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Receipt className="h-3.5 w-3.5" /> Forecast / proposed
+              </div>
+              <div className="mt-1 text-xl font-semibold tabular-nums">{formatKes(data.totals.proposed)}</div>
+              <p className="mt-0.5 text-[10px] text-muted-foreground">
+                {formatKes(data.totals.forecast)} scheduled · {formatKes(data.totals.incurred)} incurred
+              </p>
             </div>
           </div>
           <p className="mt-3 text-sm">

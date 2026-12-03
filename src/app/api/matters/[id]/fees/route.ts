@@ -8,7 +8,11 @@ import { billingScopeForUser, canSeeMatterBilling } from '@/lib/billing-access';
 import { chargeStage } from '@/lib/billing-stage';
 import { canEditMatterFees, requireMatterFeeEdit, requireMatterRead, type MatterAccessUser } from '@/lib/matter-access';
 import { writeAudit } from '@/lib/server-audit';
-import { calculateMatterEstimate, roundKES } from '@/lib/aro-fees';
+import { calculateMatterEstimate, feeEventCounts, roundKES } from '@/lib/aro-fees';
+import {
+  loadMatterCalendarEvents,
+  reconcileMatterCalendarDrafts,
+} from '@/lib/billing-pricing';
 
 function textOrNull(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -121,8 +125,8 @@ async function matterBillingSummary(matterId: string, user: MatterAccessUser) {
   };
 }
 
-async function payload(matterId: string, canEdit: boolean, user: MatterAccessUser) {
-  const [profile, lines, ruleSets, billing] = await Promise.all([
+async function payload(matterId: string, clientId: string, canEdit: boolean, user: MatterAccessUser) {
+  const [profile, lines, ruleSets, billing, events] = await Promise.all([
     db.matterFeeProfile.findUnique({ where: { matterId }, include: { ruleSet: { select: { id: true, name: true, version: true, verified: true, source: true } } } }),
     db.matterCostLine.findMany({
       where: { matterId },
@@ -131,7 +135,9 @@ async function payload(matterId: string, canEdit: boolean, user: MatterAccessUse
     }),
     db.aroRuleSet.findMany({ orderBy: [{ active: 'desc' }, { createdAt: 'desc' }], include: { rules: { orderBy: { code: 'asc' } } } }),
     matterBillingSummary(matterId, user),
+    loadMatterCalendarEvents(matterId, clientId),
   ]);
+  const eventSummary = feeEventCounts(events);
   // Show the same rule set the generator uses, even before the profile saves
   // an explicit choice. Without this the header can say "No rule set selected"
   // while a provisional estimate is already using the active starter set.
@@ -156,6 +162,11 @@ async function payload(matterId: string, canEdit: boolean, user: MatterAccessUse
     // Version 6.43 — what the diary and Billing already propose or hold for
     // this matter. Null when the role/scope may not see money.
     billing,
+    // Version 6.44 — the diary dates the calculator now folds into an estimate.
+    events: {
+      used: events.length,
+      ...eventSummary,
+    },
     totals: {
       professional: roundKES(professional),
       disbursements: roundKES(disbursements),
@@ -169,7 +180,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   const { id } = await ctx.params;
   const access = await requireMatterRead(request, id);
   if (access.error) return access.error;
-  return NextResponse.json(await payload(id, await canEditMatterFees(access.user, id), access.user));
+  return NextResponse.json(await payload(id, access.matter.clientId, await canEditMatterFees(access.user, id), access.user));
 }
 
 export async function PATCH(request: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -220,7 +231,15 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     access.matter.name,
     `Opening fee details saved for ${access.matter.reference}`
   );
-  return NextResponse.json(await payload(id, true, access.user));
+  // Version 6.44 — saving the profile changes the ARO figure behind every
+  // scheduled diary date on this matter. Re-price the untouched drafts now so
+  // the diary and Billing cannot show different forecasts.
+  await reconcileMatterCalendarDrafts({
+    matterId: id,
+    clientId: access.matter.clientId,
+    user: access.user,
+  }).catch(() => undefined);
+  return NextResponse.json(await payload(id, access.matter.clientId, true, access.user));
 }
 
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -237,6 +256,11 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   if (!profile) {
     return NextResponse.json({ error: 'Save the opening matter details before generating an estimate.' }, { status: 400 });
   }
+
+  // Version 6.44 — the diary is a real input to the estimate. Load exactly the
+  // dates that belong to this matter, then hand their quantities to the engine.
+  const events = await loadMatterCalendarEvents(id, access.matter.clientId);
+  const eventCounts = feeEventCounts(events);
 
   // Deterministic code order keeps the cited instruction band ahead of the
   // getting-up rule in the displayed estimate.
@@ -286,7 +310,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       unit: rule.unit,
       active: rule.active,
     })),
-    { ruleSetVerified: ruleSet.verified }
+    { ruleSetVerified: ruleSet.verified, eventCounts }
   );
 
   await db.$transaction(async (tx) => {
@@ -370,7 +394,16 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     access.user.role,
     'MATTER_ESTIMATE_GENERATED',
     access.matter.name,
-    `${estimate.lines.length} provisional lines from ${ruleSet.name} v${ruleSet.version} (${ruleSet.verified ? 'verified' : 'unverified'})`
+    `${estimate.lines.length} provisional lines from ${ruleSet.name} v${ruleSet.version} (${ruleSet.verified ? 'verified' : 'unverified'}) · ${eventCounts.total} diary date(s) included`
   );
-  return NextResponse.json({ ...(await payload(id, true, access.user)), warnings: estimate.warnings, ruleSet });
+  await reconcileMatterCalendarDrafts({
+    matterId: id,
+    clientId: access.matter.clientId,
+    user: access.user,
+  }).catch(() => undefined);
+  return NextResponse.json({
+    ...(await payload(id, access.matter.clientId, true, access.user)),
+    warnings: estimate.warnings,
+    ruleSet,
+  });
 }

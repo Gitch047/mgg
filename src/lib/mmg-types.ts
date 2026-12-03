@@ -475,6 +475,15 @@ export interface MatterFeesData {
   // Version 6.43 - forecast/deposit visibility for this matter. Null for a
   // role or scope that may not see money.
   billing?: MatterBillingSummary | null;
+  // Version 6.44 — the diary quantities folded into the next estimate.
+  events?: {
+    used: number;
+    attendance: number;
+    mention: number;
+    filing: number;
+    drawing: number;
+    total: number;
+  };
 }
 
 // Version 6.5 — one diary date on the firm calendar, with the labels that say
@@ -775,6 +784,12 @@ export interface BillingSummaryRow {
   fees: number;
   costs: number;
   total: number;
+  // Version 6.44 — scheduled/incurred drafts are visible before approval, so a
+  // client with only forecast work no longer disappears from the firm view.
+  forecast: number;
+  incurred: number;
+  readyToApprove: number;
+  proposed: number;
   // Version 6.43 — deposit money already received and the net amount due.
   depositAvailable: number;
   depositApplied: number;
@@ -787,6 +802,10 @@ export interface BillingSummaryData {
     fees: number;
     costs: number;
     total: number;
+    forecast: number;
+    incurred: number;
+    readyToApprove: number;
+    proposed: number;
     depositAvailable: number;
     depositApplied: number;
     amountDue: number;

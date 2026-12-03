@@ -447,6 +447,21 @@ export function MatterFeeDialog({
               </div>
             )}
 
+            {/* Version 6.44 — the diary is an input to the estimate, not a
+                separate world. Show the dates that will be folded in. */}
+            {data.events && data.events.used > 0 && (
+              <div className="rounded-md border border-sky-200 bg-sky-50 p-3 text-xs text-sky-950">
+                <p className="font-semibold">Diary dates included</p>
+                <p className="mt-0.5">
+                  {data.events.used} ACTUAL date{data.events.used === 1 ? '' : 's'} on this matter
+                  {data.events.attendance > 0 ? ` · ${data.events.attendance} attendance` : ''}
+                  {data.events.mention > 0 ? ` · ${data.events.mention} mention` : ''}
+                  {data.events.filing > 0 ? ` · ${data.events.filing} filing` : ''}.
+                  {' '}Refresh the estimate to fold them into the ARO quantities.
+                </p>
+              </div>
+            )}
+
             {/* Version 6.43 — the estimate is not the only money on a matter.
                 The diary's ARO forecasts, posted charges and money held are
                 shown here as a read-only cross-check; Billing stays the desk

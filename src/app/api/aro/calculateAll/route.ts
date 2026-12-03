@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getUserFromRequest } from '@/lib/server-auth';
 import { visibleMatterIdsForUser } from '@/lib/matter-access';
-import { calculateMatterEstimate } from '@/lib/aro-fees';
+import { calculateMatterEstimate, feeEventCounts } from '@/lib/aro-fees';
+import { loadMatterCalendarEvents } from '@/lib/billing-pricing';
 import { db } from '@/lib/db';
-import { type EstimateResult } from '@/lib/aro-fees';
+import { type EstimateResult, type FeeEventCounts } from '@/lib/aro-fees';
 
 // GET /api/aro/calculateAll – returns ARO estimates for all matters the user can see
 export async function GET(request: Request) {
@@ -53,9 +54,14 @@ export async function GET(request: Request) {
     clientId: string;
     clientName: string;
     estimate: EstimateResult;
+    eventsUsed: number;
+    eventSummary: FeeEventCounts;
   }> = [];
 
   for (const matter of matters) {
+    const events = await loadMatterCalendarEvents(matter.id, matter.clientId);
+    const eventCounts = feeEventCounts(events);
+
     if (!matter.feeProfile || !matter.feeProfile.ruleSetId) {
       results.push({
         matterId: matter.id,
@@ -66,7 +72,10 @@ export async function GET(request: Request) {
           lines: [],
           warnings: ['No fee profile attached to this matter.'],
           totals: { professional: 0, disbursements: 0, vat: 0, total: 0 },
+          events: eventCounts,
         },
+        eventsUsed: events.length,
+        eventSummary: eventCounts,
       });
       continue;
     }
@@ -101,7 +110,10 @@ export async function GET(request: Request) {
       orderBy: { id: 'asc' },
     });
 
-    const estimate = calculateMatterEstimate(profile, rules, { ruleSetVerified: true });
+    const estimate = calculateMatterEstimate(profile, rules, {
+      ruleSetVerified: true,
+      eventCounts,
+    });
 
     results.push({
       matterId: matter.id,
@@ -109,6 +121,8 @@ export async function GET(request: Request) {
       clientId: matter.clientId,
       clientName: matter.client.name,
       estimate,
+      eventsUsed: events.length,
+      eventSummary: eventCounts,
     });
   }
 

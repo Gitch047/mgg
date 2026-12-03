@@ -59,6 +59,56 @@ export interface FeeProfileInput {
   expectedHearings: number;
 }
 
+/**
+ * Version 6.44 — the diary's contribution to an ARO estimate. A scheduled or
+ * completed date is a concrete future/past attendance, so it is a stronger
+ * quantity signal than the opening "expected" counts. We take the larger of
+ * the saved expectation and the live diary count: the estimate never silently
+ * drops work the firm has already entered on the calendar.
+ */
+export interface FeeEventCounts {
+  attendance: number;
+  mention: number;
+  filing: number;
+  drawing: number;
+  total: number;
+}
+
+export const EMPTY_FEE_EVENT_COUNTS: FeeEventCounts = {
+  attendance: 0,
+  mention: 0,
+  filing: 0,
+  drawing: 0,
+  total: 0,
+};
+
+/** Count the ACTUAL diary dates that can drive an ARO quantity. Prep and
+ *  missed dates are not billable work, so they never increase an estimate. */
+export function feeEventCounts(
+  events: Array<{ eventType?: string | null; kind?: string | null; status?: string | null }>
+): FeeEventCounts {
+  const counts: FeeEventCounts = { ...EMPTY_FEE_EVENT_COUNTS };
+  for (const event of events) {
+    if (event.kind === 'PREP' || event.status === 'MISSED') continue;
+    const type = (event.eventType ?? 'OTHER').toUpperCase();
+    if (type === 'COURT_HEARING') {
+      counts.attendance += 1;
+      counts.drawing += 1;
+    } else if (type === 'MENTION') {
+      counts.mention += 1;
+      counts.drawing += 1;
+    } else if (type === 'FILING') {
+      counts.filing += 1;
+    } else if (type === 'CLIENT_MEETING') {
+      counts.attendance += 1;
+    } else {
+      continue;
+    }
+    counts.total += 1;
+  }
+  return counts;
+}
+
 export interface EstimateLineInput {
   ruleId: string | null;
   code: string;
@@ -81,6 +131,8 @@ export interface EstimateResult {
     vat: number;
     total: number;
   };
+  /** Version 6.44 — the diary quantities folded into this estimate. */
+  events?: FeeEventCounts;
 }
 
 const PROFESSIONAL_CATEGORIES = new Set(['INSTRUCTION', 'GETTING_UP', 'ATTENDANCE', 'MENTION', 'DRAWING', 'OTHER']);
@@ -137,16 +189,23 @@ function measureForBasis(rule: FeeRuleInput, profile: FeeProfileInput, professio
   }
 }
 
-function quantityForRule(rule: FeeRuleInput, profile: FeeProfileInput): number {
+function quantityForRule(
+  rule: FeeRuleInput,
+  profile: FeeProfileInput,
+  events: FeeEventCounts = EMPTY_FEE_EVENT_COUNTS
+): number {
   switch (rule.category) {
     case 'ATTENDANCE':
-      return profile.expectedAttendances;
+      return Math.max(profile.expectedAttendances, events.attendance);
     case 'MENTION':
-      return profile.expectedMentions;
+      return Math.max(profile.expectedMentions, events.mention);
     case 'DRAWING':
-      return Math.max(1, profile.expectedMentions + profile.expectedHearings);
-    case 'GETTING_UP':
+      return Math.max(1, profile.expectedMentions + profile.expectedHearings, events.drawing);
     case 'FILING':
+      // A filing rule is normally one court fee, but one date per actual filing
+      // in the diary is a stronger count than the default single line.
+      return Math.max(1, events.filing);
+    case 'GETTING_UP':
     case 'DISBURSEMENT':
     case 'INSTRUCTION':
     case 'VAT':
@@ -181,9 +240,9 @@ function citation(rule: FeeRuleInput): string {
 export function calculateRuleCharge(
   rule: FeeRuleInput,
   profile: FeeProfileInput,
-  options: { quantity?: number; professionalSubtotal?: number } = {}
+  options: { quantity?: number; professionalSubtotal?: number; eventCounts?: FeeEventCounts } = {}
 ) {
-  const quantity = Math.max(0, options.quantity ?? quantityForRule(rule, profile));
+  const quantity = Math.max(0, options.quantity ?? quantityForRule(rule, profile, options.eventCounts));
   const professionalSubtotal = options.professionalSubtotal ?? 0;
   const measure = measureForBasis(rule, profile, professionalSubtotal);
   let perUnit: number;
@@ -213,8 +272,13 @@ export function calculateRuleCharge(
   };
 }
 
-function ruleAmount(rule: FeeRuleInput, profile: FeeProfileInput, professionalSubtotal: number) {
-  return calculateRuleCharge(rule, profile, { professionalSubtotal });
+function ruleAmount(
+  rule: FeeRuleInput,
+  profile: FeeProfileInput,
+  professionalSubtotal: number,
+  eventCounts: FeeEventCounts
+) {
+  return calculateRuleCharge(rule, profile, { professionalSubtotal, eventCounts });
 }
 
 function expenseTypeFor(rule: FeeRuleInput): string {
@@ -234,14 +298,16 @@ export function expenseTypeForRule(rule: FeeRuleInput): string {
  * and runs the pure calculation engine.
  *
  * The `profile` object is expected to contain all fact fields *and* a `matterId`
- * property (added by the calling code). The `events` argument is kept for
- * future event‑driven rules but is not currently used.
+ * property (added by the calling code). `events` are the ACTUAL diary dates
+ * already resolved to this matter; prep and missed dates are ignored.
  */
 export async function calculateMatterFees(
   profile: FeeProfileInput & { matterId?: string },
-  _events: { id: string; type: string; title: string; startAt: string }[],
+  events: Array<{ id?: string; eventType?: string | null; kind?: string | null; status?: string | null }>,
   _matterType: string,
 ): Promise<EstimateResult> {
+  const eventCounts = feeEventCounts(events);
+
   // Load the rule set linked to the matter.
   const feeProfile = await db.matterFeeProfile.findUnique({
     where: { matterId: profile.matterId as string },
@@ -253,15 +319,17 @@ export async function calculateMatterFees(
       lines: [],
       warnings: ['No fee profile attached to this matter.'],
       totals: { professional: 0, disbursements: 0, vat: 0, total: 0 },
+      events: eventCounts,
     };
   }
 
  // A fee profile may not yet have an assigned rule set.
-if (!feeProfile.ruleSetId) {
-  return calculateMatterEstimate(profile, [], {
-    ruleSetVerified: false,
-  });
-}
+  if (!feeProfile.ruleSetId) {
+    return calculateMatterEstimate(profile, [], {
+      ruleSetVerified: false,
+      eventCounts,
+    });
+  }
 
   // Load all active ARO rules for the rule set.
   const rules = await db.aroRule.findMany({
@@ -272,23 +340,24 @@ if (!feeProfile.ruleSetId) {
     orderBy: { id: 'asc' },
   });
 
-  // Run the core calculation engine.
-  const estimate = calculateMatterEstimate(profile, rules, { ruleSetVerified: true });
-
-  // Future: incorporate `events` into rule evaluation here.
-  return estimate;
+  // Run the core calculation engine with the diary counts folded in.
+  return calculateMatterEstimate(profile, rules, { ruleSetVerified: true, eventCounts });
 }
 
-/** Calculate a provisional estimate from the opening facts and active rules. */
+/** Calculate a provisional estimate from the opening facts, the diary and the
+ *  active rules. `eventCounts` is optional so callers that only hold saved
+ *  profile facts still work; every live caller passes the diary counts. */
 export function calculateMatterEstimate(
   profile: FeeProfileInput,
   rules: FeeRuleInput[],
-  options: { ruleSetVerified?: boolean } = {}
+  options: { ruleSetVerified?: boolean; eventCounts?: FeeEventCounts } = {}
 ): EstimateResult {
   const warnings: string[] = [];
+  const eventCounts = options.eventCounts ?? EMPTY_FEE_EVENT_COUNTS;
   if (!options.ruleSetVerified) {
     warnings.push('The selected rule set is not marked verified. Confirm every figure against the current Order before quoting.');
   }
+
 
   // The instruction fee is the anchor figure and its citation leads the
   // estimate. Getting-up is calculated from it and must follow it, even when
@@ -317,13 +386,13 @@ export function calculateMatterEstimate(
     if (rule.category !== 'INSTRUCTION') continue;
     const measure = measureForBasis(rule, profile, 0);
     if (!bandAllows(rule, measure)) continue;
-    instructionSubtotal += ruleAmount(rule, profile, 0).calculatedAmount;
+    instructionSubtotal += ruleAmount(rule, profile, 0, eventCounts).calculatedAmount;
   }
 
   for (const rule of scoped) {
     if (rule.category === 'VAT') continue;
 
-    const amount = ruleAmount(rule, profile, instructionSubtotal);
+    const amount = ruleAmount(rule, profile, instructionSubtotal, eventCounts);
     if (amount.quantity === 0) continue;
 
     const measure = measureForBasis(rule, profile, instructionSubtotal);
@@ -386,5 +455,5 @@ export function calculateMatterEstimate(
     total: roundKES(professional + disbursements + vat),
   };
 
-  return { lines, warnings, totals };
+  return { lines, warnings, totals, events: eventCounts };
 }

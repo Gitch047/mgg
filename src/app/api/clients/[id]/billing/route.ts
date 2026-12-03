@@ -44,6 +44,7 @@ import {
   canSeeInvoice,
 } from '@/lib/billing-access';
 import { chargeStage } from '@/lib/billing-stage';
+import { reconcileClientCalendarDrafts } from '@/lib/billing-pricing';
 import { writeAudit } from '@/lib/server-audit';
 
 export const EXPENSE_TYPES = ['COURT_FILING', 'LAND_REGISTRY', 'ADMINISTRATIVE', 'TRAVEL', 'OTHER'] as const;
@@ -90,6 +91,13 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   // Managers only see the matters in their scope; client-level rows stay
   // visible to anyone who can see the client. Owners/Admins get no filter.
   const recordWhere = billingMatterWhere(scope);
+
+  // Version 6.44 — repair the forecast before reading it. Any ACTUAL date that
+  // was seeded/imported without passing through the calendar API (or added
+  // before ARO pricing existed) gets its ONE pending draft now, and untouched
+  // drafts are re-priced from the current matter profile. A repair failure is
+  // never allowed to blank the ledger.
+  await reconcileClientCalendarDrafts({ clientId: id, user }).catch(() => undefined);
 
   const [entries, expenses, deposits, invoices, drafts, matters] = await Promise.all([
     db.timeEntry.findMany({ where: { clientId: id }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),

@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { getUserFromRequest } from '@/lib/server-auth';
 import { visibleMatterIdsForUser } from '@/lib/matter-access';
-import { calculateMatterEstimate } from '@/lib/aro-fees';
+import { calculateMatterEstimate, feeEventCounts } from '@/lib/aro-fees';
+import { loadMatterCalendarEvents } from '@/lib/billing-pricing';
 import { db } from '@/lib/db';
 
 export async function GET(request: Request) {
@@ -54,6 +55,13 @@ export async function GET(request: Request) {
   });
   if (!matter) return NextResponse.json({ error: 'Matter not found' }, { status: 404 });
 
+  // Version 6.44 — load the SAME events the diary uses: folder/document links
+  // first, then client-only dates only when the client has one matter. The
+  // counts go into the engine below; before this change the query ran but its
+  // rows were discarded, so the calculator was blind to the diary.
+  const events = await loadMatterCalendarEvents(matterId, matter.clientId);
+  const eventCounts = feeEventCounts(events);
+
   if (!matter.feeProfile || !matter.feeProfile.ruleSetId) {
     return NextResponse.json({
       matterId,
@@ -61,8 +69,10 @@ export async function GET(request: Request) {
         lines: [],
         warnings: ['No fee profile attached to this matter.'],
         totals: { professional: 0, disbursements: 0, vat: 0, total: 0 },
+        events: eventCounts,
       },
-      eventsUsed: 0,
+      eventsUsed: events.length,
+      eventSummary: eventCounts,
     });
   }
 
@@ -92,29 +102,21 @@ export async function GET(request: Request) {
     expectedHearings: fp.expectedHearings,
   };
 
-  // Load related calendar events (linked via clientId, folderId, or documentId)
-  const events = await db.calendarEvent.findMany({
-    where: {
-      OR: [
-        { clientId: matter.clientId },
-      ],
-      deletedAt: null,
-    },
-    select: {
-      id: true,
-      eventType: true,
-      title: true,
-      date: true,
-    },
-  });
-
   // Load active ARO rules for this rule set
   const rules = await db.aroRule.findMany({
     where: { ruleSetId, active: true },
     orderBy: { id: 'asc' },
   });
 
-  const estimate = calculateMatterEstimate(profile, rules, { ruleSetVerified: true });
+  const estimate = calculateMatterEstimate(profile, rules, {
+    ruleSetVerified: true,
+    eventCounts,
+  });
 
-  return NextResponse.json({ matterId, estimate, eventsUsed: events.length });
+  return NextResponse.json({
+    matterId,
+    estimate,
+    eventsUsed: events.length,
+    eventSummary: eventCounts,
+  });
 }

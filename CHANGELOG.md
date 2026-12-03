@@ -6,6 +6,40 @@ lives in `CHANGES-GOOGLE-AUTH-AND-SETUP.md`.
 
 ---
 
+## 2026-12-03 — v6.44: the diary feeds ARO and Billing
+
+- **The ARO calculator reads the diary.** `calculateMatterEstimate` now accepts
+  event quantities, and `feeEventCounts` turns live ACTUAL dates into
+  attendance, mention, filing and drawing counts. The per-matter estimate,
+  `GENERATE_ESTIMATE`, `/api/aro/calculate` and `/api/aro/calculateAll` all pass
+  those counts, so the figure on the fee screen includes work already entered
+  on the calendar.
+- **One event-to-matter resolver.** Calendar pricing and ARO estimation load
+  events the same way: an explicit folder/document matter wins; a client-only
+  date joins the estimate only when that client has exactly one live matter.
+  With several matters the date stays at client level and says why, instead of
+  silently pricing the wrong file.
+- **Missing drafts repair themselves.** Billing, the firm snapshot and a matter
+  fee save all reconcile pending drafts. Seeded or imported dates, and dates
+  added before ARO pricing existed, get their one draft and untouched proposals
+  re-price when the fee profile changes. `npm run db:backfill-calendar-drafts`
+  runs the same repair without opening the UI.
+- **Forecast work reaches the firm dashboard.** `/api/billing` now returns
+  scheduled, overdue, incurred, ready-to-approve and proposed totals beside
+  posted money, and clients whose only work is a diary forecast no longer drop
+  out of the snapshot. The firm dialog shows both the posted billable figure and
+  the forecast/proposed pipeline.
+- **Corrected drafts follow the date.** A human-adjusted draft keeps its amount,
+  but it now follows the date if the event moves to another matter, client or
+  department, so Billing never shows the corrected figure under the old file.
+- **The October gap is named.** A date whose matter has no opening fee details
+  now produces an explicit "No opening fee details are saved ..." note in the
+  draft instead of a silent zero. The backfill report lists every such draft.
+- **Verification.** `npx tsc --noEmit`, `npx eslint .` and `npm run build` pass
+  on this release.
+
+---
+
 ## 2026-12-03 — v6.43: the billing ledger, completion confirmation and scoped money
 
 - **Every charge has one derived stage.** `src/lib/billing-stage.ts` reads the
