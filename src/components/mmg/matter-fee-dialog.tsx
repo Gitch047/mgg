@@ -413,6 +413,7 @@ export function MatterFeeDialog({
   const [form, setForm] = useState<Record<string, string>>({});
   const [selectedMenu, setSelectedMenu] = useState('');
   const [defended, setDefended] = useState(true);
+  const [hearingConfirmed, setHearingConfirmed] = useState(false);
   const [vatApplicable, setVatApplicable] = useState(false);
   const [manual, setManual] = useState({ label: '', kind: 'OTHER', expenseType: 'OTHER', quantity: '1', unitAmount: '0', reason: '' });
   // Version 6.45 — Schedule 5 Part II worksheet, the paragraph 22 election and
@@ -463,6 +464,7 @@ export function MatterFeeDialog({
       });
       setSelectedMenu(menuKeyFor(p));
       setDefended(p?.defended ?? true);
+      setHearingConfirmed(p?.hearingConfirmed ?? false);
       setVatApplicable(p?.vatApplicable ?? false);
       setPartIi(res.partIiWorksheet ?? emptyWorksheet());
       setElectionInWriting(p?.electionInWriting ?? false);
@@ -526,6 +528,7 @@ export function MatterFeeDialog({
         electionInWriting,
         electionReference: electionReference.trim() || null,
         defended,
+        hearingConfirmed,
         vatApplicable,
       });
       toast.success('Opening matter details saved.');
@@ -965,9 +968,9 @@ export function MatterFeeDialog({
                       ['securedAmount', 'Secured amount (KES)', 'The amount secured by the mortgage or charge.'],
                       ['termYears', 'Term in years', 'Only if the term affects the calculation.'],
                       ['agreedFee', 'Agreed fee (KES, optional)', 'Overrides an instruction fee where an agreed fee applies.'],
-                      ['expectedAttendances', 'Expected attendances', 'Count of hearing attendances you expect.'],
+                      ['expectedAttendances', 'Expected attendances', 'Count of hearing attendances you expect (the larger of this and expected hearings is used).'],
                       ['expectedMentions', 'Expected mentions', 'Count of mentions you expect.'],
-                      ['expectedHearings', 'Expected hearings', 'Count of hearing days you expect.'],
+                      ['expectedHearings', 'Expected hearings', 'Count of hearing days you expect; also drives the attendance quantity.'],
                     ] as const).map(([key, label, hint]) => {
                       const highlighted = selectedMenuDetails?.amountField === key;
                       const numeric = key.includes('Value') || key.includes('Amount') || key.includes('Rent') || key.includes('Years') || key.includes('Fee') || key.startsWith('expected');
@@ -1000,6 +1003,9 @@ export function MatterFeeDialog({
                   <div className="flex flex-wrap gap-x-5 gap-y-2">
                     <label className="flex items-center gap-2 text-sm text-slate-800">
                       <input type="checkbox" checked={defended} disabled={!canEdit} onChange={(e) => setDefended(e.target.checked)} /> Defended matter — a denial of liability was filed
+                    </label>
+                    <label className="flex items-center gap-2 text-sm text-slate-800">
+                      <input type="checkbox" checked={hearingConfirmed} disabled={!canEdit} onChange={(e) => setHearingConfirmed(e.target.checked)} /> Hearing confirmed — the matter is set down, so the getting-up fee is earned
                     </label>
                     <label className="flex items-center gap-2 text-sm text-slate-800">
                       <input type="checkbox" checked={vatApplicable} disabled={!canEdit} onChange={(e) => setVatApplicable(e.target.checked)} /> VAT applicable

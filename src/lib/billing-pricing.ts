@@ -126,6 +126,7 @@ type ProfileRow = {
   securedAmount: number | null;
   termYears: number | null;
   defended: boolean;
+  hearingConfirmed: boolean;
   vatApplicable: boolean;
   agreedFee: number | null;
   expectedAttendances: number;
@@ -145,6 +146,7 @@ function profileInput(row: ProfileRow): FeeProfileInput {
     securedAmount: row.securedAmount,
     termYears: row.termYears,
     defended: row.defended,
+    hearingConfirmed: row.hearingConfirmed,
     vatApplicable: row.vatApplicable,
     agreedFee: row.agreedFee,
     expectedAttendances: row.expectedAttendances,

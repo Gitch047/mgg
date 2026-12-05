@@ -18,6 +18,7 @@
     "db:backfill-prep": "node scripts/backfill-prep-lead-days.mjs",
     "db:backfill-calendar-drafts": "tsx scripts/backfill-calendar-drafts.mts",
     "db:backfill-fee-profiles": "tsx scripts/backfill-matter-fee-profiles.mts",
+    "db:backfill-rule-conditions": "tsx scripts/backfill-aro-rule-conditions.mts",
     "db:refresh-aro-source": "tsx scripts/refresh-aro-source.mts",
     "test:acceptance-schedule5": "node scripts/acceptance-schedule5.mjs",
     "db:seed": "tsx prisma/seed.ts",

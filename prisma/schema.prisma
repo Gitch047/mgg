@@ -833,6 +833,11 @@ model MatterFeeProfile {
   securedAmount       Float?
   termYears           Float?
   defended            Boolean          @default(true)
+  // A getting-up fee under Schedule 6 Part A item 2 / Schedule 7 is earned only
+  // once the matter has been set down and confirmed for hearing. False means
+  // that legal condition has not been recorded, so the engine must not presume
+  // the fee merely because the matter is defended.
+  hearingConfirmed    Boolean          @default(false)
   vatApplicable       Boolean          @default(false)
   agreedFee           Float?
   expectedAttendances Int              @default(0)

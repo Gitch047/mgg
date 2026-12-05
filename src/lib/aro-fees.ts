@@ -59,6 +59,9 @@ export interface FeeProfileInput {
   securedAmount: number | null;
   termYears: number | null;
   defended: boolean;
+  /** Version 6.46 — a getting-up fee is conditional: it is earned only once a
+   *  hearing has been set down and confirmed. Absent/false keeps it out. */
+  hearingConfirmed?: boolean;
   vatApplicable: boolean;
   agreedFee: number | null;
   expectedAttendances: number;
@@ -191,6 +194,11 @@ function ruleIsInScope(rule: FeeRuleInput, profile: FeeProfileInput): boolean {
   const appliesWhen = rule.appliesWhen || 'ANY';
   if (appliesWhen === 'DEFENDED' && !profile.defended) return false;
   if (appliesWhen === 'UNDEFENDED' && profile.defended) return false;
+  // Version 6.46 — getting-up is not a fee for merely being defended. The rule
+  // itself reads "once confirmed for hearing", so the recorded legal condition
+  // must be true. A missing condition is treated as "not yet met", never as a
+  // licence to presume the fee.
+  if (rule.category === 'GETTING_UP' && profile.hearingConfirmed !== true) return false;
   return true;
 }
 
@@ -243,7 +251,10 @@ function quantityForRule(
 
   switch (rule.category) {
     case 'ATTENDANCE':
-      return Math.max(profile.expectedAttendances, events.attendance);
+      // A hearing day is an attendance. The two opening counts overlap in
+      // meaning, so the larger one is the quantity — adding them would charge
+      // the same day twice. The diary is a third, independent signal.
+      return Math.max(profile.expectedAttendances, profile.expectedHearings, events.attendance);
     case 'MENTION':
       return Math.max(profile.expectedMentions, events.mention);
     case 'DRAWING':
