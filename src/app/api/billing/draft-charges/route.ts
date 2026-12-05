@@ -38,6 +38,7 @@ const CHARGE_INCLUDE = {
       date: true,
       status: true,
       kind: true,
+      eventType: true,
       completionProposedAt: true,
       completionConfirmedAt: true,
       completionConfirmedBy: true,
@@ -45,7 +46,7 @@ const CHARGE_INCLUDE = {
     },
   },
   matter: { select: { id: true, reference: true, name: true } },
-  costLine: { select: { id: true, label: true, citation: true, amount: true } },
+  costLine: { select: { id: true, label: true, citation: true, amount: true, kind: true } },
 };
 
 function textOrNull(value: unknown): string | null {
@@ -222,6 +223,43 @@ export async function PATCH(request: Request) {
         { error: 'An Owner or Admin must confirm the completion before this charge can be approved.' },
         { status: 409 }
       );
+    }
+  }
+
+  // Version 6.45 — Part I and Part II must never both reach the ledger. A
+  // pending ARO draft left over from before the matter elected the written
+  // hourly basis is refused at the last gate, not silently posted.
+  if (action === 'APPROVE' && charge.matterId) {
+    const profile = await db.matterFeeProfile.findUnique({
+      where: { matterId: charge.matterId },
+      select: { billingBasis: true },
+    });
+    if (profile?.billingBasis === 'SCHEDULE_5_PART_I') {
+      const professionalKinds = ['INSTRUCTION', 'GETTING_UP', 'ATTENDANCE', 'MENTION', 'DRAWING', 'VAT', 'OTHER'];
+      // A calculator line with a professional kind is the Part II assessment.
+      const calculatorProfessional = charge.costLine
+        ? professionalKinds.includes(charge.costLine.kind)
+        : false;
+      // A calendar draft is professional only when its diary date is
+      // time-based work (attendance, mention, meeting). Court filing and
+      // registry disbursements are real outlays and stay billable alongside
+      // the hourly fees, so they must not be blocked here.
+      const eventType = charge.calendarEvent?.eventType ?? null;
+      const calendarProfessional =
+        charge.source === 'ARO_CALENDAR'
+          ? eventType
+            ? !['FILING', 'REGISTRY_VISIT'].includes(eventType)
+            : charge.expenseType !== 'COURT_FILING'
+          : false;
+      if (calculatorProfessional || calendarProfessional) {
+        return NextResponse.json(
+          {
+            error:
+              'This matter bills by Schedule 5 Part I (hourly). Its Part II/attendance proposal was kept for comparison only; approve the logged hours instead, or switch the matter back to Part II before posting this draft.',
+          },
+          { status: 409 }
+        );
+      }
     }
   }
 

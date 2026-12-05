@@ -46,6 +46,10 @@ model User {
   // An outside brief invitation creates a passwordless guest first. This token
   // lets that guest claim the account and land on the Create account screen.
   inviteTokens InviteToken[] @relation("UserInviteTokens")
+
+  // Version 6.45 — a negotiated Schedule 5 Part I rate can be tied to one
+  // timekeeper (partner, associate, pupil) instead of a single matter rate.
+  hourlyRates MatterHourlyRate[] @relation("HourlyRateUser")
 }
 
 model Department {
@@ -113,12 +117,26 @@ model TimeEntry {
   id          String   @id @default(cuid())
   clientId    String
   client      Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  // Version 6.45 — matter attribution. Null keeps the original client-level
+  // time ledger working; a value ties the hours to one file and, where the
+  // matter has a Schedule 5 Part I agreement, to that written rate.
+  matterId    String?
+  matter      Matter?  @relation(fields: [matterId], references: [id], onDelete: SetNull)
   // All-day worked day, stored noon-UTC like CalendarEvent: Nairobi is UTC+3,
   // so 12:00 UTC is always 15:00 the SAME Nairobi day — the date never shifts.
   date        DateTime
   hours       Float
+  // Exact minutes where the work was timed in hours/minutes. hours stays the
+  // billable decimal so every existing total and invoice keeps working.
+  minutes     Int?
   description String?
   rateAtEntry Float?
+  // Version 6.45 — which written Schedule 5 Part I agreement and negotiated
+  // rate priced this row. Both are snapshots: later edits never rewrite it.
+  hourlyAgreementId String?
+  hourlyAgreement   MatterHourlyAgreement? @relation(fields: [hourlyAgreementId], references: [id], onDelete: SetNull)
+  hourlyRateId      String?
+  hourlyRate        MatterHourlyRate?      @relation(fields: [hourlyRateId], references: [id], onDelete: SetNull)
   loggedById  String?
   loggedBy    String
   createdAt   DateTime @default(now())
@@ -127,6 +145,8 @@ model TimeEntry {
   invoice     Invoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
 
   @@index([clientId])
+  @@index([matterId])
+  @@index([hourlyAgreementId])
   @@index([date])
   @@index([invoiceId])
 }
@@ -216,6 +236,9 @@ model Matter {
   feeProfile   MatterFeeProfile?
   costLines    MatterCostLine[]
   draftCharges DraftCharge[]
+  // Version 6.45 — the written Schedule 5 Part I election and its rates.
+  hourlyAgreements MatterHourlyAgreement[]
+  timeEntries      TimeEntry[]
   // Version 6.43 — deposits may be earmarked to one matter, or left at client
   // level when the client is paying generally on account.
   deposits     ClientDeposit[]
@@ -778,6 +801,9 @@ model AroRule {
   maxAmount       Float?
   multiplier      Float            @default(1)
   unit            String           @default("ITEM")
+  // Version 6.45 — for Schedule 5 Part II quantity items, this names the
+  // worksheet field that supplies the quantity (folio, quarter-hour, letter).
+  quantityKey     String?
   active          Boolean          @default(true)
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
@@ -812,6 +838,18 @@ model MatterFeeProfile {
   expectedAttendances Int              @default(0)
   expectedMentions    Int              @default(0)
   expectedHearings    Int              @default(0)
+  // Version 6.45 — Schedule 5 allows two mutually exclusive bases. Null means
+  // the schedule's ordinary scale; SCHEDULE_5_PART_I records the written hourly
+  // election, SCHEDULE_5_PART_II records the alternative-assessment worksheet.
+  billingBasis        String?
+  // Structured Part II worksheet: the statutory factors and item quantities
+  // captured as JSON so the instruction fee is a human decision, not invented.
+  partIiWorksheet     String?
+  // Paragraph 22 of the Order lets an advocate elect Schedule 5 in a
+  // non-criminal matter, but the election must be communicated to the client
+  // in writing. False means no valid election is recorded.
+  electionInWriting   Boolean          @default(false)
+  electionReference   String?
   assumptions         String?
   notes               String?
   createdBy           String
@@ -822,6 +860,58 @@ model MatterFeeProfile {
   costLines           MatterCostLine[]
 
   @@index([ruleSetId])
+}
+
+// Version 6.45 — Schedule 5 Part I is an agreed hourly rate, and for criminal
+// work section 45(1)(c) of the Advocates Act requires a written agreement
+// signed by the client. One matter may have successive agreements, and each
+// agreement may carry several rates (one per timekeeper or role).
+model MatterHourlyAgreement {
+  id                 String          @id @default(cuid())
+  matterId           String
+  matter             Matter          @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  // Always SCHEDULE_5_PART_I today; kept explicit so a future statute cannot
+  // silently re-use an old row under a different basis.
+  basis              String          @default("SCHEDULE_5_PART_I")
+  agreementReference String
+  // The statutory safeguards: written agreement, signed by the client (or an
+  // agent duly authorised), with the date it was signed and when it bites.
+  writtenAgreement   Boolean         @default(false)
+  signedByName       String?
+  signedAt           DateTime?
+  effectiveFrom      DateTime
+  effectiveTo        DateTime?
+  notes              String?
+  active             Boolean         @default(true)
+  createdBy          String
+  createdById        String?
+  createdAt          DateTime        @default(now())
+  updatedBy          String?
+  updatedAt          DateTime        @updatedAt
+  rates              MatterHourlyRate[]
+  timeEntries        TimeEntry[]
+
+  @@index([matterId, effectiveFrom])
+  @@index([active])
+}
+
+model MatterHourlyRate {
+  id            String                @id @default(cuid())
+  agreementId   String
+  agreement     MatterHourlyAgreement @relation(fields: [agreementId], references: [id], onDelete: Cascade)
+  label         String
+  // Optional timekeeper attribution. Null is a matter-wide rate (for example
+  // "Associate" or "Partner" without naming the person).
+  userId        String?
+  user          User?                 @relation("HourlyRateUser", fields: [userId], references: [id], onDelete: SetNull)
+  hourlyRate    Float
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  createdAt     DateTime              @default(now())
+  timeEntries   TimeEntry[]
+
+  @@index([agreementId, effectiveFrom])
+  @@index([userId])
 }
 
 // One line in the running matter cost. calculatedAmount is what the rule

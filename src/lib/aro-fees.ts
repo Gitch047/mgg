@@ -4,6 +4,7 @@
 // line carries its rule citation and is editable by a human in MatterCostLine.
 
 import { db } from '@/lib/db';
+import { SCHEDULE_5, type PartIiWorksheet } from '@/lib/matter-profile';
 
 export const FEE_CATEGORIES = [
   'INSTRUCTION',
@@ -39,10 +40,16 @@ export interface FeeRuleInput {
   maxAmount: number | null;
   multiplier: number;
   unit: string;
+  /** Names the Part II worksheet quantity this rule consumes, when any. */
+  quantityKey?: string | null;
   active: boolean;
 }
 
 export interface FeeProfileInput {
+  /** Version 6.45 — the selected Schedule. A rule from another schedule can
+   *  never match, so a High Court suit cannot silently pick up a Schedule 7
+   *  attendance figure (or a criminal line pick up a civil one). */
+  schedule?: string | null;
   transactionType: string | null;
   courtLevel: string | null;
   side: string | null;
@@ -57,6 +64,9 @@ export interface FeeProfileInput {
   expectedAttendances: number;
   expectedMentions: number;
   expectedHearings: number;
+  /** Version 6.45 — Schedule 5 Part II worksheet. Absent for every other
+   *  schedule; the instruction fee is a human assessment, never a guess. */
+  partIiWorksheet?: PartIiWorksheet | null;
 }
 
 /**
@@ -148,9 +158,30 @@ function isNumber(value: unknown): value is number {
 
 function ruleIsInScope(rule: FeeRuleInput, profile: FeeProfileInput): boolean {
   if (!rule.active) return false;
+  // A configured schedule is a hard boundary. Legacy blank profiles keep the
+  // old behaviour so an existing estimate is never silently zeroed, but once a
+  // matter names its Schedule only that Schedule (and schedule-neutral lines
+  // such as VAT) may contribute.
+  if (rule.schedule && profile.schedule && rule.schedule !== profile.schedule) return false;
+  // Criminal costs are governed by paragraph 49A and Schedule 5 whatever the
+  // court level. Never let a Schedule 6/7 civil rule into a criminal bill.
+  if (profile.transactionType === 'CRIMINAL' && rule.schedule && rule.schedule !== 'Schedule 5') return false;
+  // Schedule 5 carries two mutually exclusive regimes: the inclusive
+  // non-contentious debt-collection scale (Part II item 7) and the separately
+  // chargeable Part II assessment items. They must never appear together.
+  if (profile.schedule === SCHEDULE_5 && rule.schedule === SCHEDULE_5) {
+    if (profile.transactionType === 'DEBT') {
+      if (rule.transactionType !== 'DEBT') return false;
+    } else if (rule.transactionType === 'DEBT') {
+      return false;
+    }
+  }
   if (rule.transactionType && rule.transactionType !== 'GENERAL' && rule.transactionType !== profile.transactionType) {
     return false;
   }
+  // A criminal matter can be in the High Court or a subordinate court. The
+  // schedule, not the court level, decides the fee, so criminal rules are
+  // deliberately level-neutral (courtLevel null).
   if (rule.courtLevel && rule.courtLevel !== 'OTHER' && rule.courtLevel !== profile.courtLevel) {
     return false;
   }
@@ -189,11 +220,27 @@ function measureForBasis(rule: FeeRuleInput, profile: FeeProfileInput, professio
   }
 }
 
+function worksheetQuantity(rule: FeeRuleInput, profile: FeeProfileInput): number | null {
+  if (!rule.quantityKey) return null;
+  const worksheet = profile.partIiWorksheet;
+  if (!worksheet) return 0;
+  const quantities = worksheet.quantities as unknown as Record<string, unknown>;
+  const raw = quantities[rule.quantityKey];
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 function quantityForRule(
   rule: FeeRuleInput,
   profile: FeeProfileInput,
   events: FeeEventCounts = EMPTY_FEE_EVENT_COUNTS
 ): number {
+  // Schedule 5 Part II's separately chargeable items name the exact worksheet
+  // field that supplies their quantity. When the key is present it is the only
+  // source — never a diary count or an "expected" number.
+  const worksheetCount = worksheetQuantity(rule, profile);
+  if (worksheetCount !== null) return worksheetCount;
+
   switch (rule.category) {
     case 'ATTENDANCE':
       return Math.max(profile.expectedAttendances, events.attendance);
@@ -247,7 +294,17 @@ export function calculateRuleCharge(
   const measure = measureForBasis(rule, profile, professionalSubtotal);
   let perUnit: number;
 
-  if (rule.category === 'INSTRUCTION' && isNumber(profile.agreedFee)) {
+  if (rule.basis === 'ASSESSED') {
+    // Schedule 5 Part II: the instruction fee is assessed by an authorised
+    // person, never derived from a band or invented by the engine.
+    perUnit = isNumber(profile.partIiWorksheet?.instructionFee)
+      ? (profile.partIiWorksheet?.instructionFee as number)
+      : 0;
+  } else if (rule.basis === 'ASSESSED_MIN') {
+    // "Reasonable, but not less than" (for example a formal written opinion).
+    const assessed = profile.partIiWorksheet?.quantities?.formalOpinion;
+    perUnit = clampAmount(rule, isNumber(assessed) ? assessed : 0);
+  } else if (rule.category === 'INSTRUCTION' && isNumber(profile.agreedFee)) {
     perUnit = profile.agreedFee;
   } else if (rule.basis.endsWith('_EXCESS')) {
     const lower = isNumber(rule.valueFrom) ? rule.valueFrom : 0;
@@ -350,12 +407,34 @@ export async function calculateMatterFees(
 export function calculateMatterEstimate(
   profile: FeeProfileInput,
   rules: FeeRuleInput[],
-  options: { ruleSetVerified?: boolean; eventCounts?: FeeEventCounts } = {}
+  options: {
+    ruleSetVerified?: boolean;
+    eventCounts?: FeeEventCounts;
+    /** The matter has a written Schedule 5 Part I agreement. Part II lines are
+     *  still calculated for comparison and audit, but the UI must not let them
+     *  be billed alongside the hourly fees. */
+    hourlyBasis?: boolean;
+  } = {}
 ): EstimateResult {
   const warnings: string[] = [];
   const eventCounts = options.eventCounts ?? EMPTY_FEE_EVENT_COUNTS;
   if (!options.ruleSetVerified) {
     warnings.push('The selected rule set is not marked verified. Confirm every figure against the current Order before quoting.');
+  }
+  if (options.hourlyBasis) {
+    warnings.push(
+      'Schedule 5 Part I (hourly) is the billing basis for this matter. The Part II figures below are for comparison and audit only and cannot be sent to Billing.'
+    );
+  }
+  if (
+    profile.schedule === 'Schedule 5' &&
+    profile.transactionType !== 'DEBT' &&
+    !options.hourlyBasis &&
+    !isNumber(profile.partIiWorksheet?.instructionFee)
+  ) {
+    warnings.push(
+      'Part II instruction fee has not been assessed. Enter the authorised figure in the Part II worksheet before quoting the professional fee.'
+    );
   }
 
 
@@ -418,7 +497,7 @@ export function calculateMatterEstimate(
 
     if (PROFESSIONAL_CATEGORIES.has(rule.category as FeeCategory)) professional += amount.calculatedAmount;
     if (rule.category === 'FILING' || rule.category === 'DISBURSEMENT') disbursements += amount.calculatedAmount;
-    if (rule.fixedAmount === 0 && !isNumber(rule.ratePercent)) {
+    if (rule.fixedAmount === 0 && !isNumber(rule.ratePercent) && rule.basis !== 'ASSESSED' && rule.basis !== 'ASSESSED_MIN') {
       warnings.push(`"${rule.label}" has no amount yet. Enter the verified rule or edit the line by hand.`);
     }
   }

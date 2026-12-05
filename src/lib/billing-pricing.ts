@@ -22,6 +22,10 @@ import {
   type FeeRuleInput,
 } from '@/lib/aro-fees';
 import { isCalendarEventType, type CalendarEventType } from '@/lib/event-types';
+import {
+  BILLING_BASIS_PART_I,
+  parsePartIiWorksheet,
+} from '@/lib/matter-profile';
 
 // What kind of ARO line one diary date represents. The first category that has
 // an in-scope rule wins; later entries are fallbacks for sparse rule sets.
@@ -110,7 +114,10 @@ export interface PricedCalendarEvent {
 
 type ProfileRow = {
   ruleSetId: string | null;
+  schedule: string | null;
   transactionType: string | null;
+  billingBasis: string | null;
+  partIiWorksheet: string | null;
   courtLevel: string | null;
   side: string | null;
   subjectValue: number | null;
@@ -128,6 +135,7 @@ type ProfileRow = {
 
 function profileInput(row: ProfileRow): FeeProfileInput {
   return {
+    schedule: row.schedule,
     transactionType: row.transactionType,
     courtLevel: row.courtLevel,
     side: row.side,
@@ -142,6 +150,7 @@ function profileInput(row: ProfileRow): FeeProfileInput {
     expectedAttendances: row.expectedAttendances,
     expectedMentions: row.expectedMentions,
     expectedHearings: row.expectedHearings,
+    partIiWorksheet: parsePartIiWorksheet(row.partIiWorksheet),
   };
 }
 
@@ -165,6 +174,7 @@ function ruleInput(rule: {
   maxAmount: number | null;
   multiplier: number;
   unit: string;
+  quantityKey?: string | null;
   active: boolean;
 }): FeeRuleInput {
   return rule;
@@ -233,6 +243,22 @@ export async function priceCalendarEvent(event: CalendarPricingEvent): Promise<P
       ...base,
       pricedBy: 'NONE',
       warning: `No opening fee details are saved for ${matter.reference}, so ARO has nothing to price against. Open the matter's Fee estimate to save them, or set this amount by hand.`,
+    };
+  }
+
+  // Version 6.45 — when the matter bills under Schedule 5 Part I, attendance
+  // and mention work is ALREADY paid for by the logged hours. Creating a second
+  // ARO draft for the same date would bill it twice. Filing and registry
+  // disbursements are not time-based, so they are still allowed through.
+  const timeBasedCategory = categories.some((category) =>
+    ['ATTENDANCE', 'MENTION', 'OTHER'].includes(category)
+  );
+  if (profileRow.billingBasis === BILLING_BASIS_PART_I && timeBasedCategory) {
+    return {
+      ...base,
+      ruleSetId: profileRow.ruleSetId,
+      pricedBy: 'NONE',
+      warning: `${matter.reference} bills by Schedule 5 Part I (hourly). Its attendance and mention work is already covered by logged hours; no second ARO draft was created for this date.`,
     };
   }
 

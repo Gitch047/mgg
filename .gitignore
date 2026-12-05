@@ -16,6 +16,9 @@ db/*.db
 db/*.db-journal
 db/*.db-wal
 db/*.db-shm
+# Dated/variant database backups (e.g. custom.db.before-...) are local safety
+# copies and must never be committed.
+db/*.db.*
 
 # Generated PDF.js assets — copied from the pinned dependency by predev/prebuild.
 public/pdf.worker.min.mjs

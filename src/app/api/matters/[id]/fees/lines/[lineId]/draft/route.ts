@@ -21,6 +21,26 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     return NextResponse.json({ error: 'This line already has a decision.' }, { status: 409 });
   }
 
+  // Version 6.45 — Part I and Part II are alternative bases for the same work.
+  // Once the matter bills by the written hourly agreement, the Part II
+  // assessment stays visible for comparison but must never be sent to Billing
+  // as well. Court filing/disbursement lines are not the professional work, so
+  // they may still pass through.
+  const profile = await db.matterFeeProfile.findUnique({
+    where: { matterId: id },
+    select: { billingBasis: true },
+  });
+  const professionalKinds = ['INSTRUCTION', 'GETTING_UP', 'ATTENDANCE', 'MENTION', 'DRAWING', 'VAT', 'OTHER'];
+  if (profile?.billingBasis === 'SCHEDULE_5_PART_I' && professionalKinds.includes(line.kind)) {
+    return NextResponse.json(
+      {
+        error:
+          'This matter bills by Schedule 5 Part I (hourly). Its Part II assessment is kept for comparison only and cannot also be sent to Billing. Log the work as hours against the written agreement.',
+      },
+      { status: 409 }
+    );
+  }
+
   const draft = await db.$transaction(async (tx) => {
     const created = await tx.draftCharge.create({
       data: {

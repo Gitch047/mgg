@@ -127,7 +127,12 @@ export function ClientBillingBody({
   // Log-hours form
   const [hoursDate, setHoursDate] = useState(todayIso);
   const [hoursValue, setHoursValue] = useState('');
+  const [hoursMinutes, setHoursMinutes] = useState('');
   const [hoursDesc, setHoursDesc] = useState('');
+  // Version 6.45 — attribute the time to a matter and, on a Schedule 5 Part I
+  // file, to the exact rate in the written agreement.
+  const [hoursMatterId, setHoursMatterId] = useState('none');
+  const [hoursRateId, setHoursRateId] = useState('');
 
   // Add-cost form
   const [costType, setCostType] = useState<string>('COURT_FILING');
@@ -141,6 +146,7 @@ export function ClientBillingBody({
   const [editing, setEditing] = useState<{ kind: 'time' | 'expense'; id: string } | null>(null);
   const [editHoursDate, setEditHoursDate] = useState('');
   const [editHoursValue, setEditHoursValue] = useState('');
+  const [editHoursMinutes, setEditHoursMinutes] = useState('');
   const [editHoursDesc, setEditHoursDesc] = useState('');
   const [editCostType, setEditCostType] = useState('COURT_FILING');
   const [editCostDate, setEditCostDate] = useState('');
@@ -447,15 +453,54 @@ export function ClientBillingBody({
 
   const submitHours = async () => {
     if (busy) return;
-    const hours = Number(hoursValue);
+    const whole = Number(hoursValue || '0');
+    const mins = hoursMinutes.trim() === '' ? null : Number(hoursMinutes);
+    const hours = whole + (mins === null ? 0 : mins / 60);
     if (!hoursDate) return toast.error('Pick the day you worked.');
-    if (!Number.isFinite(hours) || hours <= 0) return toast.error('Hours must be a number, e.g. 1.5.');
+    if (!Number.isFinite(whole) || whole < 0) return toast.error('Hours must be a number, e.g. 1.');
+    if (mins !== null && (!Number.isInteger(mins) || mins < 0 || mins > 59)) {
+      return toast.error('Minutes must be a whole number between 0 and 59.');
+    }
+    if (!Number.isFinite(hours) || hours <= 0) return toast.error('Enter the time worked, e.g. 1 hour 30 minutes.');
+    if (hours > 24) return toast.error('A single time entry cannot exceed 24 hours.');
+
+    const matterId = hoursMatterId === 'none' ? null : hoursMatterId;
+    const matter = matterId ? data?.matters.find((row) => row.id === matterId) ?? null : null;
+    if (matterId && !matter) {
+      return toast.error('That matter is no longer available. Refresh and choose it again.');
+    }
+    const partOne = matter?.feeProfile?.billingBasis === 'SCHEDULE_5_PART_I';
+    const scheduleFive = matter?.feeProfile?.schedule === 'Schedule 5';
+    if (scheduleFive && !partOne) {
+      return toast.error('This Schedule 5 matter is on the Part II assessment; log hours only after switching it to Part I.');
+    }
+    const selectedAgreement = partOne
+      ? matter?.hourlyAgreements.find((row) => row.rates.some((rate) => rate.id === hoursRateId)) ??
+        matter?.hourlyAgreements[0] ??
+        null
+      : null;
+    if (partOne && !selectedAgreement) {
+      return toast.error('This matter bills by Schedule 5 Part I but has no written agreement. Record it under Fees / Estimate first.');
+    }
+
     setBusy(true);
     try {
-      const res = await logHours(userId, clientId, { date: hoursDate, hours, description: hoursDesc.trim() || undefined });
-      toast.success(`Logged ${res.entry.hours}h for ${clientName} on ${shortDay(res.entry.date)}.`);
+      const res = await logHours(userId, clientId, {
+        date: hoursDate,
+        hours: whole,
+        ...(mins !== null ? { minutes: mins } : {}),
+        description: hoursDesc.trim() || undefined,
+        matterId,
+        hourlyAgreementId: selectedAgreement?.id ?? null,
+        hourlyRateId: partOne ? hoursRateId || null : null,
+      });
+      toast.success(
+        `Logged ${res.entry.hours}h for ${clientName} on ${shortDay(res.entry.date)}${matter ? ` · ${matter.reference}` : ''}.`
+      );
       setHoursValue('');
+      setHoursMinutes('');
       setHoursDesc('');
+      setHoursRateId('');
       await load();
       document.getElementById('hours-value')?.focus();
     } catch (err) {
@@ -503,12 +548,14 @@ export function ClientBillingBody({
   // Entries carry noon-UTC ISO; slicing the first 10 chars is the Nairobi day.
   const startEdit = (
     kind: 'time' | 'expense',
-    row: { id: string; date: string; description: string | null; hours?: number; amount?: number; type?: string }
+    row: { id: string; date: string; description: string | null; hours?: number; minutes?: number | null; amount?: number; type?: string }
   ) => {
     const day = row.date.slice(0, 10);
     if (kind === 'time') {
       setEditHoursDate(day);
-      setEditHoursValue(row.hours === undefined ? '' : String(row.hours));
+      const totalMinutes = row.minutes ?? (row.hours === undefined ? null : Math.round(row.hours * 60));
+      setEditHoursValue(totalMinutes === null ? '' : String(Math.floor(totalMinutes / 60)));
+      setEditHoursMinutes(totalMinutes === null ? '' : String(totalMinutes % 60));
       setEditHoursDesc(row.description ?? '');
     } else {
       setEditCostType(row.type ?? 'COURT_FILING');
@@ -522,14 +569,20 @@ export function ClientBillingBody({
   const submitEdit = async () => {
     if (busy || !editing) return;
     if (editing.kind === 'time') {
-      const hours = Number(editHoursValue);
+      const whole = Number(editHoursValue || '0');
+      const mins = editHoursMinutes.trim() === '' ? null : Number(editHoursMinutes);
+      const hours = whole + (mins === null ? 0 : mins / 60);
       if (!editHoursDate) return toast.error('Pick the day you worked.');
-      if (!Number.isFinite(hours) || hours <= 0) return toast.error('Hours must be a number, e.g. 1.5.');
+      if (!Number.isFinite(whole) || whole < 0) return toast.error('Hours must be a whole number.');
+      if (mins !== null && (!Number.isInteger(mins) || mins < 0 || mins > 59)) {
+        return toast.error('Minutes must be a whole number between 0 and 59.');
+      }
+      if (!Number.isFinite(hours) || hours <= 0) return toast.error('Enter the time worked, e.g. 1 hour 30 minutes.');
       setBusy(true);
       try {
         const res = await editBillingEntry(userId, clientId, 'time', editing.id, {
           date: editHoursDate,
-          hours,
+          ...(mins !== null ? { hours: whole, minutes: mins } : { hours }),
           description: editHoursDesc.trim() || null,
         });
         setEditing(null);
@@ -576,6 +629,23 @@ export function ClientBillingBody({
         deposit.available > 0 &&
         (!deposit.matterId || deposit.matterId === expense.matterId)
     );
+
+  // Version 6.45 — what the log-hours form should offer for the chosen matter.
+  const hoursMatter = hoursMatterId === 'none' ? null : data?.matters.find((row) => row.id === hoursMatterId) ?? null;
+  const hoursPartOne = hoursMatter?.feeProfile?.billingBasis === 'SCHEDULE_5_PART_I';
+  const hoursScheduleFive = hoursMatter?.feeProfile?.schedule === 'Schedule 5';
+  const dayCovers = (from: string, to: string | null, day: string) =>
+    from.slice(0, 10) <= day && (!to || to.slice(0, 10) >= day);
+  const hoursRateChoices = hoursPartOne && hoursMatter
+    ? hoursMatter.hourlyAgreements.flatMap((agreement) =>
+        agreement.rates
+          .filter((rate) => dayCovers(rate.effectiveFrom, rate.effectiveTo, hoursDate))
+          .map((rate) => ({ agreement, rate }))
+      )
+    : [];
+  const hoursWorkedPreview =
+    (Number(hoursValue || '0') || 0) + (hoursMinutes.trim() === '' ? 0 : (Number(hoursMinutes) || 0) / 60);
+  const hoursSelectedRate = hoursRateChoices.find((row) => row.rate.id === hoursRateId)?.rate ?? hoursRateChoices[0]?.rate ?? null;
 
   if (loading && !data) {
     return (
@@ -1089,10 +1159,73 @@ export function ClientBillingBody({
             <Input id="hours-date" type="date" value={hoursDate} onChange={(e) => setHoursDate(e.target.value)} />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="hours-value">Hours (e.g. 1.5)</Label>
-            <Input id="hours-value" type="number" min="0.25" step="0.25" inputMode="decimal" placeholder="1.5" value={hoursValue} onChange={(e) => setHoursValue(e.target.value)} />
+            <Label htmlFor="hours-matter">Matter</Label>
+            <select
+              id="hours-matter"
+              value={hoursMatterId}
+              onChange={(e) => {
+                setHoursMatterId(e.target.value);
+                setHoursRateId('');
+              }}
+              className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+            >
+              <option value="none">Client-level (no matter)</option>
+              {data.matters.map((matter) => (
+                <option key={matter.id} value={matter.id}>
+                  {matter.reference} — {matter.name}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="hours-value">Hours</Label>
+            <Input id="hours-value" type="number" min="0" max="24" step="1" inputMode="numeric" placeholder="1" value={hoursValue} onChange={(e) => setHoursValue(e.target.value)} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="hours-minutes">Minutes</Label>
+            <Input id="hours-minutes" type="number" min="0" max="59" step="1" inputMode="numeric" placeholder="30" value={hoursMinutes} onChange={(e) => setHoursMinutes(e.target.value)} />
+          </div>
+        </div>
+
+        {hoursPartOne && (
+          <div className="space-y-1.5 rounded-md border border-indigo-200 bg-indigo-50 p-2.5 text-xs text-indigo-950">
+            <p className="font-semibold">Schedule 5 Part I — written hourly agreement</p>
+            {hoursRateChoices.length === 0 ? (
+              <p>
+                No rate in an active written agreement covers this day. Record the agreement in Fees / Estimate, or pick
+                the day the rate applies from.
+              </p>
+            ) : (
+              <>
+                <Label htmlFor="hours-rate">Rate of the day</Label>
+                <select
+                  id="hours-rate"
+                  value={hoursRateId}
+                  onChange={(e) => setHoursRateId(e.target.value)}
+                  className="flex h-9 w-full rounded-md border border-indigo-300 bg-white px-3 py-1 text-sm text-slate-900"
+                >
+                  <option value="">Best applicable rate</option>
+                  {hoursRateChoices.map(({ agreement, rate }) => (
+                    <option key={rate.id} value={rate.id}>
+                      {rate.label} · {formatKes(rate.hourlyRate)}/h · {agreement.agreementReference}
+                      {rate.userId ? ` · ${rate.userId}` : ''}
+                    </option>
+                  ))}
+                </select>
+                {hoursSelectedRate && (
+                  <p className="tabular-nums">
+                    {hoursWorkedPreview.toFixed(2)}h × {formatKes(hoursSelectedRate.hourlyRate)} ={' '}
+                    <strong>{formatKes(hoursWorkedPreview * hoursSelectedRate.hourlyRate)}</strong>
+                    {' '}· worked time kept as {Math.round(hoursWorkedPreview * 60)} minutes.
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
         <div className="space-y-1.5">
           <Label htmlFor="hours-desc">What was done (optional)</Label>
           <Input id="hours-desc" value={hoursDesc} onChange={(e) => setHoursDesc(e.target.value)} placeholder="e.g. Drafted the defence submissions" maxLength={300} />
@@ -1101,6 +1234,13 @@ export function ClientBillingBody({
           {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
           Log hours
         </Button>
+        {hoursMatter && !hoursPartOne && (
+          <p className={`text-[11px] ${hoursScheduleFive ? 'rounded-md border border-rose-200 bg-rose-50 p-2 text-rose-900' : 'text-muted-foreground'}`}>
+            {hoursScheduleFive
+              ? 'This Schedule 5 matter is on the Part II assessment. Part I and Part II are alternatives, so hours cannot be added to the assessed figures. Switch the matter to Part I in Fees / Estimate to log time.'
+              : <>This matter does not bill by Schedule 5 Part I, so the hour is priced at the client rate in force and kept against {hoursMatter.reference}. Its ARO estimate is a separate proposal.</>}
+          </p>
+        )}
       </div>
 
       <Separator />
@@ -1159,14 +1299,18 @@ export function ClientBillingBody({
                 editing?.kind === 'time' && editing.id === e.id ? (
                   // v6.21 — inline edit form, same bounds as the add form.
                   <div key={e.id} className="space-y-2 px-3 py-2">
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-3 gap-2">
                       <div className="space-y-1">
                         <Label htmlFor="edit-hours-date">Day worked</Label>
                         <Input id="edit-hours-date" type="date" value={editHoursDate} onChange={(ev) => setEditHoursDate(ev.target.value)} />
                       </div>
                       <div className="space-y-1">
-                        <Label htmlFor="edit-hours-value">Hours (e.g. 1.5)</Label>
-                        <Input id="edit-hours-value" type="number" min="0.25" step="0.25" inputMode="decimal" value={editHoursValue} onChange={(ev) => setEditHoursValue(ev.target.value)} />
+                        <Label htmlFor="edit-hours-value">Hours</Label>
+                        <Input id="edit-hours-value" type="number" min="0" max="24" step="1" inputMode="numeric" value={editHoursValue} onChange={(ev) => setEditHoursValue(ev.target.value)} />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="edit-hours-minutes">Minutes</Label>
+                        <Input id="edit-hours-minutes" type="number" min="0" max="59" step="1" inputMode="numeric" value={editHoursMinutes} onChange={(ev) => setEditHoursMinutes(ev.target.value)} />
                       </div>
                     </div>
                     <Input
@@ -1193,12 +1337,20 @@ export function ClientBillingBody({
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm">
                         <span className="font-semibold tabular-nums">{e.hours}h</span>
+                        {e.minutes ? <span className="text-muted-foreground"> ({e.minutes} min)</span> : null}
                         {e.description ? <span className="text-muted-foreground"> — {e.description}</span> : null}
                       </p>
                       <p className="text-xs text-muted-foreground">
                         {shortDay(e.date)} · {e.loggedBy}
                         {e.rateAtEntry ? <> · {formatKes(e.hours * e.rateAtEntry)} at {formatKes(e.rateAtEntry)}/hr</> : ' · no rate that day'}
                       </p>
+                      {(e.matter || e.hourlyAgreement) && (
+                        <p className="text-[11px] text-muted-foreground">
+                          {e.matter ? <>Matter {e.matter.reference}</> : null}
+                          {e.hourlyAgreement ? <>{e.matter ? ' · ' : ''}Part I agreement {e.hourlyAgreement.agreementReference}</> : null}
+                          {e.hourlyRate ? <> · {e.hourlyRate.label}</> : null}
+                        </p>
+                      )}
                     </div>
                     <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground" aria-label="Edit this entry" onClick={() => startEdit('time', e)}>
                       <Pencil className="h-3.5 w-3.5" />

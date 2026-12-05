@@ -4,7 +4,7 @@
 // but no longer decides who you are; the server's cookie check does.
 // Error bodies convert into a typed MmgApiError the UI can toast with a
 // plain-language message.
-import type { BootstrapData, FullDocument, LexUser, AuditRow, DeletionRequestRow, ContentDeletionRequestRow, CalendarEventRow, MatterFactRow, DocumentPersonRow, ClientBillingData, BillingSummaryData, ClientExpenseRow, RecentBillingClientsData, CalendarEventKind, CalendarEventStatus, CourtDirectoryRow, CourtHearingLinkRow, OwnerDashboardData, DraftChargeRow, DraftChargeStatus, MatterFeesData, AroRuleSetRow, AroRuleRow, MatterCostLineRow, BillingRuleSetRow, HolidayConfirmationRow, LegalHoldRow, ClientDepositRow, InvoiceRow, DepartmentRow } from '@/lib/mmg-types';
+import type { BootstrapData, FullDocument, LexUser, AuditRow, DeletionRequestRow, ContentDeletionRequestRow, CalendarEventRow, MatterFactRow, DocumentPersonRow, ClientBillingData, BillingSummaryData, ClientExpenseRow, RecentBillingClientsData, CalendarEventKind, CalendarEventStatus, CourtDirectoryRow, CourtHearingLinkRow, OwnerDashboardData, DraftChargeRow, DraftChargeStatus, MatterFeesData, AroRuleSetRow, AroRuleRow, MatterCostLineRow, BillingRuleSetRow, HolidayConfirmationRow, LegalHoldRow, ClientDepositRow, InvoiceRow, DepartmentRow, MatterHourlyAgreementRow } from '@/lib/mmg-types';
 import type { CalendarEventType } from '@/lib/event-types';
 
 export class MmgApiError extends Error {
@@ -600,6 +600,61 @@ export function generateMatterEstimate(userId: string, matterId: string): Promis
   });
 }
 
+// Version 6.45 — Schedule 5 Part I written agreements.
+export type MatterHourlyAgreementInput = {
+  agreementReference: string;
+  writtenAgreement: boolean;
+  signedByName?: string | null;
+  signedAt?: string | null;
+  effectiveFrom: string;
+  effectiveTo?: string | null;
+  notes?: string | null;
+  active?: boolean;
+  rates: Array<{
+    id?: string;
+    label: string;
+    userId?: string | null;
+    hourlyRate: number;
+    effectiveFrom: string;
+    effectiveTo?: string | null;
+  }>;
+};
+
+export function saveMatterHourlyAgreement(
+  userId: string,
+  matterId: string,
+  body: MatterHourlyAgreementInput
+): Promise<{ agreements: MatterHourlyAgreementRow[]; agreementId?: string }> {
+  return mmgFetch(userId, `/api/matters/${encodeURIComponent(matterId)}/hourly-agreements`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateMatterHourlyAgreement(
+  userId: string,
+  matterId: string,
+  agreementId: string,
+  body: Partial<MatterHourlyAgreementInput>
+): Promise<{ agreements: MatterHourlyAgreementRow[] }> {
+  return mmgFetch(userId, `/api/matters/${encodeURIComponent(matterId)}/hourly-agreements`, {
+    method: 'PATCH',
+    body: JSON.stringify({ agreementId, ...body }),
+  });
+}
+
+export function deactivateMatterHourlyAgreement(
+  userId: string,
+  matterId: string,
+  agreementId: string
+): Promise<{ agreements: MatterHourlyAgreementRow[] }> {
+  return mmgFetch(
+    userId,
+    `/api/matters/${encodeURIComponent(matterId)}/hourly-agreements?agreementId=${encodeURIComponent(agreementId)}`,
+    { method: 'DELETE' }
+  );
+}
+
 export function addMatterCostLine(
   userId: string,
   matterId: string,
@@ -1160,8 +1215,25 @@ export function setClientRate(
 export function logHours(
   userId: string,
   clientId: string,
-  body: { date: string; hours: number; description?: string }
-): Promise<{ entry: { id: string; date: string; hours: number; description: string | null } }> {
+  body: {
+    date: string;
+    hours?: number;
+    minutes?: number;
+    description?: string;
+    matterId?: string | null;
+    hourlyAgreementId?: string | null;
+    hourlyRateId?: string | null;
+  }
+): Promise<{
+  entry: {
+    id: string;
+    date: string;
+    hours: number;
+    minutes: number | null;
+    description: string | null;
+    matterId: string | null;
+  };
+}> {
   return mmgFetch(userId, `/api/clients/${clientId}/billing`, { method: 'POST', body: JSON.stringify({ kind: 'time', ...body }) });
 }
 
@@ -1191,7 +1263,7 @@ export function editBillingEntry(
   clientId: string,
   kind: 'time' | 'expense',
   id: string,
-  body: { date?: string; hours?: number; description?: string | null; type?: string; amount?: number }
+  body: { date?: string; hours?: number; minutes?: number; description?: string | null; type?: string; amount?: number }
 ): Promise<{ ok: boolean; changed: boolean }> {
   return mmgFetch(userId, `/api/clients/${clientId}/billing`, { method: 'PUT', body: JSON.stringify({ kind, id, ...body }) });
 }

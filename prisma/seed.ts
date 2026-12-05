@@ -39,6 +39,7 @@ interface AroRuleSeed {
   maxAmount?: number | null;
   multiplier?: number;
   unit?: string;
+  quantityKey?: string | null;
   active?: boolean;
 }
 
@@ -61,6 +62,7 @@ function aroRule(rule: AroRuleSeed) {
     maxAmount: null,
     multiplier: 1,
     unit: 'ITEM',
+    quantityKey: null,
     active: true,
     ...rule,
   };
@@ -91,6 +93,7 @@ async function main() {
   await prisma.inviteToken.deleteMany();
   await prisma.resourceGrant.deleteMany();
   await prisma.timeEntry.deleteMany();
+  await prisma.matterHourlyAgreement.deleteMany();
   await prisma.clientExpense.deleteMany();
   await prisma.clientVisit.deleteMany();
   await prisma.recycleBatch.deleteMany();
@@ -654,7 +657,7 @@ async function main() {
   // ARO guidance. Figures were checked against the Kenya Law consolidated ARO
   // version dated 31 December 2022. The set stays unverified because changes
   // after that date and the current court-fee schedule still need checking.
-  await prisma.aroRuleSet.create({
+  const starterRuleSet = await prisma.aroRuleSet.create({
     data: {
       name: 'MGG starter scale',
       version: '2026-11-30-kenya-law-checked-bands',
@@ -696,6 +699,26 @@ async function main() {
           aroRule({ code: 'DEBT-2', label: 'Debt collection — KES 100,001 to 500,000', category: 'INSTRUCTION', transactionType: 'DEBT', courtLevel: 'OTHER', basis: 'DEBT_EXCESS', schedule: 'Schedule 5', paragraph: 'Part II, item 7, p. 289 — KES 10,000 plus 5% of the amount over KES 100,000', valueFrom: 100000.01, valueTo: 500000, fixedAmount: 10000, ratePercent: 5 }),
           aroRule({ code: 'DEBT-3', label: 'Debt collection — KES 500,001 to 2,000,000', category: 'INSTRUCTION', transactionType: 'DEBT', courtLevel: 'OTHER', basis: 'DEBT_EXCESS', schedule: 'Schedule 5', paragraph: 'Part II, item 7, p. 289 — KES 50,000 plus 3% of the amount over KES 500,000', valueFrom: 500000.01, valueTo: 2000000, fixedAmount: 50000, ratePercent: 3 }),
           aroRule({ code: 'DEBT-4', label: 'Debt collection — debt above KES 2,000,000', category: 'INSTRUCTION', transactionType: 'DEBT', courtLevel: 'OTHER', basis: 'DEBT_EXCESS', schedule: 'Schedule 5', paragraph: 'Part II, item 7, p. 289 — KES 100,000 plus 1.5% of the amount over KES 2,000,000', valueFrom: 2000000.01, fixedAmount: 100000, ratePercent: 1.5 }),
+
+          // Schedule 5 Part I is an agreed hourly rate (paragraph 2). It is not a
+          // rule: the written agreement and its rates live in
+          // MatterHourlyAgreement / MatterHourlyRate. Part II is the alternative
+          // assessment method and every item below is separately chargeable.
+          aroRule({ code: 'S5-P2-INSTRUCTION', label: 'Schedule 5 Part II instruction fee — assessed by an authorised person', category: 'INSTRUCTION', basis: 'ASSESSED', schedule: 'Schedule 5', paragraph: 'Part II, item 1, p. 287 — such fee as is fair and reasonable having regard to care and labour, papers, importance, value, party interests, complexity and all other circumstances; the figure is a human assessment and is never invented by this calculator' }),
+          aroRule({ code: 'S5-P2-DRAWING', label: 'Schedule 5 Part II — drawing', category: 'DRAWING', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 2, p. 288 — KES 250 per drawing', fixedAmount: 250, quantityKey: 'drawing', unit: 'drawing' }),
+          aroRule({ code: 'S5-P2-ENGROSSING', label: 'Schedule 5 Part II — engrossing', category: 'DRAWING', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 2, p. 288 — KES 50 per engrossing', fixedAmount: 50, quantityKey: 'engrossing', unit: 'engrossment' }),
+          aroRule({ code: 'S5-P2-FAIR-COPYING', label: 'Schedule 5 Part II — fair copying', category: 'DRAWING', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 2, p. 288 — KES 30 per fair copy', fixedAmount: 30, quantityKey: 'fairCopying', unit: 'fair copy' }),
+          aroRule({ code: 'S5-P2-PERUSING', label: 'Schedule 5 Part II — perusing', category: 'DRAWING', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 2, p. 288 — KES 70 per perusal', fixedAmount: 70, quantityKey: 'perusing', unit: 'perusal' }),
+          aroRule({ code: 'S5-P2-ATTENDANCE', label: 'Schedule 5 Part II — attendance', category: 'ATTENDANCE', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 3, p. 288 — KES 1,000 per 15 minutes or part thereof in ordinary cases', fixedAmount: 1000, quantityKey: 'attendanceQuarterHours', unit: '15 minutes or part' }),
+          aroRule({ code: 'S5-P2-TELEPHONE', label: 'Schedule 5 Part II — routine telephone call within Kenya', category: 'ATTENDANCE', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 3, p. 288 — KES 150 per 15 minutes or part thereof', fixedAmount: 150, quantityKey: 'telephoneQuarterHours', unit: '15 minutes or part' }),
+          aroRule({ code: 'S5-P2-TIME', label: 'Schedule 5 Part II — time engaged', category: 'OTHER', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 4, p. 288 — KES 7,000 per 15 minutes or part thereof where charged in lieu of an item of work', fixedAmount: 7000, quantityKey: 'timeQuarterHours', unit: '15 minutes or part' }),
+          aroRule({ code: 'S5-P2-LETTERS', label: 'Schedule 5 Part II — letters written', category: 'OTHER', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 5, p. 288 — KES 300 per letter', fixedAmount: 300, quantityKey: 'letters', unit: 'letter' }),
+          aroRule({ code: 'S5-P2-LETTER-FOLIOS', label: 'Schedule 5 Part II — letters by folio', category: 'OTHER', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 5, p. 288 — KES 200 per folio', fixedAmount: 200, quantityKey: 'letterFolios', unit: 'folio' }),
+          aroRule({ code: 'S5-P2-RECEIVING-LETTERS', label: 'Schedule 5 Part II — receiving and perusing letters', category: 'OTHER', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 5, p. 288 — KES 150 per letter received and perused', fixedAmount: 150, quantityKey: 'receivingLetters', unit: 'letter' }),
+          aroRule({ code: 'S5-P2-RECEIVING-FOLIOS', label: 'Schedule 5 Part II — receiving and perusing letters by folio', category: 'OTHER', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 5, p. 288 — KES 70 per folio', fixedAmount: 70, quantityKey: 'receivingLetterFolios', unit: 'folio' }),
+          aroRule({ code: 'S5-P2-OPINION', label: 'Schedule 5 Part II — formal written opinion', category: 'OTHER', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 6, p. 288 — such fee as is reasonable but not less than KES 35,000 per opinion; the statutory minimum is used until a higher reasonable figure is entered on the line', fixedAmount: 35000, quantityKey: 'formalOpinion', unit: 'opinion' }),
+          aroRule({ code: 'S5-P2-JOURNEY-DAY', label: 'Schedule 5 Part II — journey from home, full day', category: 'OTHER', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 6 (journey from home), p. 288 — KES 15,000 for every day of not less than seven hours employed in travelling', fixedAmount: 15000, quantityKey: 'journeyDays', unit: 'day' }),
+          aroRule({ code: 'S5-P2-JOURNEY-HOUR', label: 'Schedule 5 Part II — journey from home, hourly', category: 'OTHER', basis: 'QUANTITY', schedule: 'Schedule 5', paragraph: 'Part II, item 6 (journey from home), p. 288 — KES 2,500 per hour where less than seven hours is employed in travelling', fixedAmount: 2500, quantityKey: 'journeyHours', unit: 'hour' }),
 
           // Schedule 6 — High Court party-and-party instruction fees.
           aroRule({ code: 'HC-INSTR-1A-FIRST-BAND', label: 'High Court instruction — undefended, value up to KES 500,000', category: 'INSTRUCTION', appliesWhen: 'UNDEFENDED', transactionType: 'HIGH_COURT', courtLevel: 'HIGH_COURT', basis: 'VALUE', schedule: 'Schedule 6', paragraph: 'Part A, item 1(a), p. 290 — value does not exceed KES 500,000, fee KES 45,000', valueFrom: 0, valueTo: 500000, fixedAmount: 45000 }),
@@ -739,6 +762,33 @@ async function main() {
         ],
       },
     },
+  });
+
+  // Version 6.45 — every seeded matter gets its ONE opening fee profile. The
+  // four non-criminal files are left deliberately unclassified: the seed does
+  // not know their court or schedule, and a blank profile that says "needs
+  // configuration" is honest where a guessed schedule would not be. CRIM-001 is
+  // classified from its own charge sheet (Milimani Law Courts) and defaults to
+  // Schedule 5 Part II, the alternative assessment method.
+  await prisma.matterFeeProfile.createMany({
+    data: [
+      { matterId: landMatter.id, ruleSetId: starterRuleSet.id, createdBy: 'System seed', createdById: _gicharuK.id },
+      { matterId: civilMatter.id, ruleSetId: starterRuleSet.id, createdBy: 'System seed', createdById: _gicharuK.id },
+      {
+        matterId: criminalMatter.id,
+        ruleSetId: starterRuleSet.id,
+        schedule: 'Schedule 5',
+        transactionType: 'CRIMINAL',
+        courtName: 'Milimani Law Courts',
+        basis: 'FIXED',
+        billingBasis: 'SCHEDULE_5_PART_II',
+        notes: 'Criminal costs are governed by paragraph 49A and taxed under Schedule 5. Part II is the default alternative assessment; a written and signed Part I hourly agreement may replace it.',
+        createdBy: 'System seed',
+        createdById: _gicharuK.id,
+      },
+      { matterId: electionMatter.id, ruleSetId: starterRuleSet.id, createdBy: 'System seed', createdById: _gicharuK.id },
+      { matterId: contractMatter.id, ruleSetId: starterRuleSet.id, createdBy: 'System seed', createdById: _gicharuK.id },
+    ],
   });
 
   // Three sample diary dates: one on a folder, one on a document, one on a

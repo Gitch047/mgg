@@ -13,6 +13,15 @@ import {
   loadMatterCalendarEvents,
   reconcileMatterCalendarDrafts,
 } from '@/lib/billing-pricing';
+import {
+  applyProfileDefaults,
+  BILLING_BASIS_PART_I,
+  BILLING_BASIS_PART_II,
+  normalisePartIiWorksheet,
+  parsePartIiWorksheet,
+  profileCompleteness,
+  serialisePartIiWorksheet,
+} from '@/lib/matter-profile';
 
 function textOrNull(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -126,7 +135,7 @@ async function matterBillingSummary(matterId: string, user: MatterAccessUser) {
 }
 
 async function payload(matterId: string, clientId: string, canEdit: boolean, user: MatterAccessUser) {
-  const [profile, lines, ruleSets, billing, events] = await Promise.all([
+  const [profile, lines, ruleSets, billing, events, hourlyAgreements] = await Promise.all([
     db.matterFeeProfile.findUnique({ where: { matterId }, include: { ruleSet: { select: { id: true, name: true, version: true, verified: true, source: true } } } }),
     db.matterCostLine.findMany({
       where: { matterId },
@@ -136,6 +145,16 @@ async function payload(matterId: string, clientId: string, canEdit: boolean, use
     db.aroRuleSet.findMany({ orderBy: [{ active: 'desc' }, { createdAt: 'desc' }], include: { rules: { orderBy: { code: 'asc' } } } }),
     matterBillingSummary(matterId, user),
     loadMatterCalendarEvents(matterId, clientId),
+    db.matterHourlyAgreement.findMany({
+      where: { matterId },
+      orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+      include: {
+        rates: {
+          orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'asc' }],
+          include: { user: { select: { id: true, name: true } } },
+        },
+      },
+    }),
   ]);
   const eventSummary = feeEventCounts(events);
   // Show the same rule set the generator uses, even before the profile saves
@@ -156,6 +175,11 @@ async function payload(matterId: string, clientId: string, canEdit: boolean, use
     // user with a live EDIT_FEES grant gets true here without a seventh role.
     canEdit,
     profile,
+    // Derived, never stored: the UI and the server agree on what is missing
+    // without a second "configuration status" column that can drift.
+    completeness: profileCompleteness(profile ? { ...profile, hourlyAgreements } : null),
+    hourlyAgreements,
+    partIiWorksheet: parsePartIiWorksheet(profile?.partIiWorksheet),
     lines,
     ruleSets,
     ruleSet,
@@ -191,10 +215,29 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Provide the opening matter details.' }, { status: 400 });
 
-  const data = {
-    ruleSetId: textOrNull(body.ruleSetId),
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(body, key);
+  const merged = applyProfileDefaults({
     schedule: textOrNull(body.schedule),
     transactionType: textOrNull(body.transactionType)?.toUpperCase() ?? null,
+    billingBasis: textOrNull(body.billingBasis)?.toUpperCase() ?? null,
+  });
+  const billingBasis = merged.billingBasis;
+  if (
+    billingBasis !== null &&
+    billingBasis !== BILLING_BASIS_PART_I &&
+    billingBasis !== BILLING_BASIS_PART_II
+  ) {
+    return NextResponse.json({ error: 'Choose Schedule 5 Part I or Part II as the billing basis.' }, { status: 400 });
+  }
+  // Criminal work is always Schedule 5, whatever court level was chosen.
+  if (merged.transactionType === 'CRIMINAL' && merged.schedule !== 'Schedule 5') {
+    return NextResponse.json({ error: 'Criminal costs must be assessed under Schedule 5.' }, { status: 400 });
+  }
+
+  const data = {
+    ruleSetId: textOrNull(body.ruleSetId),
+    schedule: merged.schedule,
+    transactionType: merged.transactionType,
     courtLevel: textOrNull(body.courtLevel)?.toUpperCase() ?? null,
     courtName: textOrNull(body.courtName),
     side: textOrNull(body.side)?.toUpperCase() ?? null,
@@ -210,6 +253,14 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     expectedAttendances: intOrZero(body.expectedAttendances),
     expectedMentions: intOrZero(body.expectedMentions),
     expectedHearings: intOrZero(body.expectedHearings),
+    billingBasis,
+    // A full form save always includes the worksheet key. A targeted patch that
+    // omits it must not silently erase a human assessment.
+    partIiWorksheet: has('partIiWorksheet')
+      ? serialisePartIiWorksheet(normalisePartIiWorksheet(body.partIiWorksheet))
+      : undefined,
+    electionInWriting: body.electionInWriting === true,
+    electionReference: textOrNull(body.electionReference),
     assumptions: textOrNull(body.assumptions),
     notes: textOrNull(body.notes),
     updatedBy: access.user.name,
@@ -220,7 +271,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     await db.matterFeeProfile.update({ where: { matterId: id }, data });
   } else {
     await db.matterFeeProfile.create({
-      data: { ...data, matterId: id, createdBy: access.user.name, createdById: access.user.id },
+      data: { ...data, partIiWorksheet: data.partIiWorksheet ?? null, matterId: id, createdBy: access.user.name, createdById: access.user.id },
     });
   }
 
@@ -273,6 +324,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
 
   const estimate = calculateMatterEstimate(
     {
+      schedule: profile.schedule,
       transactionType: profile.transactionType,
       courtLevel: profile.courtLevel,
       side: profile.side,
@@ -287,6 +339,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       expectedAttendances: profile.expectedAttendances,
       expectedMentions: profile.expectedMentions,
       expectedHearings: profile.expectedHearings,
+      partIiWorksheet: parsePartIiWorksheet(profile.partIiWorksheet),
     },
     ruleSet.rules.map((rule) => ({
       id: rule.id,
@@ -308,9 +361,14 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       maxAmount: rule.maxAmount,
       multiplier: rule.multiplier,
       unit: rule.unit,
+      quantityKey: rule.quantityKey,
       active: rule.active,
     })),
-    { ruleSetVerified: ruleSet.verified, eventCounts }
+    {
+      ruleSetVerified: ruleSet.verified,
+      eventCounts,
+      hourlyBasis: profile.billingBasis === BILLING_BASIS_PART_I,
+    }
   );
 
   await db.$transaction(async (tx) => {

@@ -6,6 +6,41 @@ lives in `CHANGES-GOOGLE-AUTH-AND-SETUP.md`.
 
 ---
 
+## 2026-12-05 — v6.45: universal fee profiles and Schedule 5 Part I / Part II
+
+- **Every matter opens with one fee profile.** `POST /api/matters`, the public
+  intake route and the seed all create the opening `MatterFeeProfile` in the
+  same transaction as the matter. A profile with no Schedule or matter type is
+  deliberately blank: the Fees screen marks it as needing configuration instead
+  of inventing a classification. `npm run db:backfill-fee-profiles` creates only
+  missing profiles and is safe to run repeatedly; `--dry-run` writes nothing.
+- **Criminal work is Schedule 5, whatever the court.** A `CRIMINAL` matter is
+  forced to Schedule 5 and defaults to Part II alternative assessment; the court
+  level can no longer redirect it to Schedule 6 or 7. Schedule-aware rule
+  matching keeps other schedules out of a criminal bill, and keeps the inclusive
+  debt-collection scale separate from the Part II assessment items.
+- **Part II is a structured, human-assessed worksheet.** Care and labour,
+  papers, importance, value, party interests, complexity, other circumstances
+  and each chargeable item quantity are stored together. The authorised
+  instruction fee must be entered by a human; the calculator never invents it.
+  Exact Schedule 5 figures, units and citations are produced per work item.
+- **Part I hourly billing is the alternative basis.** A written, signed
+  agreement (section 45(1)(c) of the Advocates Act for criminal work) carries
+  multiple effective-dated rates, staff attribution, the agreement reference
+  and signing dates. Billing records hours + minutes, description, matter,
+  agreement and rate, and freezes `rateAtEntry` so `rate × time` is auditable.
+- **The two bases cannot double-bill.** A Part I matter refuses Part II
+  professional drafts and professional ARO cost lines while still allowing
+  court-filing and registry disbursements. Hours are refused on Part II/debt
+  matters, invoiced time is frozen, and one time entry cannot be invoiced twice.
+- **Verification.** The new `scripts/acceptance-schedule5.mjs` suite passes all
+  checks against a freshly seeded throwaway database: universal profiles,
+  criminal classification, exact Part II figures, Part I agreements and rates,
+  invoice freezing, double-billing guards and CRIM-001. `npx tsc --noEmit`,
+  `npm run lint` and `npm run build` pass on this release.
+
+---
+
 ## 2026-12-03 — v6.44: the diary feeds ARO and Billing
 
 - **The ARO calculator reads the diary.** `calculateMatterEstimate` now accepts

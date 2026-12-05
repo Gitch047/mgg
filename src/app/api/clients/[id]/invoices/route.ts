@@ -122,14 +122,19 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     },
   });
 
-  // Hours are client-level; a matter-specific invoice only freezes that
-  // matter's posted charges, so the two cannot be mixed by accident.
-  const entries = matterId
-    ? []
-    : await db.timeEntry.findMany({
-        where: { clientId: id, invoiceId: null, date: { gte: from, lte: to } },
-        orderBy: { date: 'asc' },
-      });
+  // Hours are frozen by the invoice row: a matter-specific invoice freezes the
+  // hours attributed to that matter, and a client-wide invoice freezes every
+  // unbilled hour for the client. InvoiceId is the single guard against a row
+  // being billed twice, whether the work was logged at client or matter level.
+  const entries = await db.timeEntry.findMany({
+    where: {
+      clientId: id,
+      invoiceId: null,
+      date: { gte: from, lte: to },
+      ...(matterId ? { matterId } : {}),
+    },
+    orderBy: { date: 'asc' },
+  });
 
   if (expenses.length === 0 && entries.length === 0) {
     return NextResponse.json(

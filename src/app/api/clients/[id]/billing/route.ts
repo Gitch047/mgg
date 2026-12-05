@@ -45,6 +45,7 @@ import {
 } from '@/lib/billing-access';
 import { chargeStage } from '@/lib/billing-stage';
 import { reconcileClientCalendarDrafts } from '@/lib/billing-pricing';
+import { BILLING_BASIS_PART_I } from '@/lib/matter-profile';
 import { writeAudit } from '@/lib/server-audit';
 
 export const EXPENSE_TYPES = ['COURT_FILING', 'LAND_REGISTRY', 'ADMINISTRATIVE', 'TRAVEL', 'OTHER'] as const;
@@ -66,6 +67,152 @@ async function loadLiveClient(id: string) {
   // deletedAt = the card sits in the Recycle Bin — its billing ledger goes
   // with it, so the API answers 404 exactly like the wall does.
   return db.client.findFirst({ where: { id, deletedAt: null } });
+}
+
+function coversDay(effectiveFrom: Date, effectiveTo: Date | null, day: Date): boolean {
+  if (effectiveFrom.getTime() > day.getTime()) return false;
+  if (effectiveTo && effectiveTo.getTime() < day.getTime()) return false;
+  return true;
+}
+
+/** Version 6.45 — decide what a logged hour is priced at.
+ *
+ *  A client-level entry keeps the client's rate of the day. A matter entry on a
+ *  Schedule 5 Part I file must be priced from that matter's WRITTEN agreement:
+ *  the agreement and rate are snapshotted onto the row, so later edits cannot
+ *  rewrite history. A Part I matter with no valid written agreement is refused
+ *  rather than silently billed at the client's unrelated rate.
+ */
+async function resolveTimeAttribution(args: {
+  clientId: string;
+  clientRate: number | null;
+  day: Date;
+  hours: number;
+  minutes: number | null;
+  matterId: string | null;
+  agreementId: string | null;
+  rateId: string | null;
+  userId: string;
+}): Promise<
+  | {
+      ok: true;
+      value: {
+        matterId: string | null;
+        minutes: number | null;
+        hourlyAgreementId: string | null;
+        hourlyRateId: string | null;
+        rateAtEntry: number | null;
+      };
+    }
+  | { ok: false; error: string }
+> {
+  const { clientId, clientRate, day, minutes, matterId, agreementId, rateId, userId } = args;
+  if (!matterId) {
+    if (agreementId || rateId) {
+      return { ok: false, error: 'Choose the matter before citing a Part I agreement or rate.' };
+    }
+    return {
+      ok: true,
+      value: { matterId: null, minutes, hourlyAgreementId: null, hourlyRateId: null, rateAtEntry: clientRate },
+    };
+  }
+
+  const matter = await db.matter.findUnique({
+    where: { id: matterId },
+    select: {
+      id: true,
+      clientId: true,
+      feeProfile: { select: { schedule: true, transactionType: true, billingBasis: true } },
+    },
+  });
+  if (!matter || matter.clientId !== clientId) {
+    return { ok: false, error: 'That matter does not belong to this client.' };
+  }
+
+  const partOne =
+    matter.feeProfile?.schedule === 'Schedule 5' &&
+    matter.feeProfile?.transactionType !== 'DEBT' &&
+    matter.feeProfile?.billingBasis === BILLING_BASIS_PART_I;
+  // Schedule 5 work has two alternative bases. If the matter is on Part II (or
+  // the inclusive debt scale), logging hours against it would charge the same
+  // work twice, so the ledger refuses rather than silently adding to the ARO
+  // assessment.
+  if (matter.feeProfile?.schedule === 'Schedule 5' && !partOne) {
+    return {
+      ok: false,
+      error:
+        'This matter is on the Schedule 5 Part II assessment. Its work is billed from the assessed figures, not by the hour. Switch the matter to Part I in Fees / Estimate before logging time against it.',
+    };
+  }
+  if (!partOne && !agreementId && !rateId) {
+    // A matter entry on an ordinary (Part II / other schedule) file still uses
+    // the client's agreed rate; the profile basis is not retroactively implied.
+    return {
+      ok: true,
+      value: { matterId, minutes, hourlyAgreementId: null, hourlyRateId: null, rateAtEntry: clientRate },
+    };
+  }
+
+  const agreement = agreementId
+    ? await db.matterHourlyAgreement.findFirst({
+        where: { id: agreementId, matterId },
+        include: { rates: { orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'asc' }] } },
+      })
+    : await db.matterHourlyAgreement.findFirst({
+        where: { matterId, active: true },
+        orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+        include: { rates: { orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'asc' }] } },
+      });
+
+  if (!agreement) {
+    return {
+      ok: false,
+      error: 'This matter bills by Schedule 5 Part I, but no written hourly agreement is recorded. Add the agreement in Fees / Estimate before logging billable time.',
+    };
+  }
+  if (!agreement.active) {
+    return { ok: false, error: 'That hourly agreement is not active. Choose the current agreement.' };
+  }
+  if (!agreement.writtenAgreement || !agreement.signedByName || !agreement.signedAt) {
+    return {
+      ok: false,
+      error: 'The hourly agreement must be written and signed by the client before it can price time.',
+    };
+  }
+  if (!coversDay(agreement.effectiveFrom, agreement.effectiveTo, day)) {
+    return { ok: false, error: 'The hourly agreement does not cover the day this work was done.' };
+  }
+
+  let rate = rateId ? agreement.rates.find((row) => row.id === rateId) ?? null : null;
+  if (rateId && !rate) {
+    return { ok: false, error: 'That rate does not belong to the chosen hourly agreement.' };
+  }
+  if (!rate) {
+    const effective = agreement.rates.filter((row) => coversDay(row.effectiveFrom, row.effectiveTo, day));
+    // Prefer the timekeeper's own negotiated rate, then a matter-wide rate.
+    rate =
+      effective.find((row) => row.userId === userId) ??
+      effective.find((row) => row.userId === null) ??
+      effective[0] ??
+      null;
+  }
+  if (!rate) {
+    return { ok: false, error: 'The hourly agreement has no rate effective on the day this work was done.' };
+  }
+  if (!coversDay(rate.effectiveFrom, rate.effectiveTo, day)) {
+    return { ok: false, error: 'The chosen rate does not cover the day this work was done.' };
+  }
+
+  return {
+    ok: true,
+    value: {
+      matterId,
+      minutes,
+      hourlyAgreementId: agreement.id,
+      hourlyRateId: rate.id,
+      rateAtEntry: money(rate.hourlyRate),
+    },
+  };
 }
 
 export async function GET(request: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -100,7 +247,15 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   await reconcileClientCalendarDrafts({ clientId: id, user }).catch(() => undefined);
 
   const [entries, expenses, deposits, invoices, drafts, matters] = await Promise.all([
-    db.timeEntry.findMany({ where: { clientId: id }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
+    db.timeEntry.findMany({
+      where: { clientId: id },
+      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+      include: {
+        matter: { select: { id: true, reference: true, name: true } },
+        hourlyAgreement: { select: { id: true, agreementReference: true } },
+        hourlyRate: { select: { id: true, label: true, hourlyRate: true } },
+      },
+    }),
     db.clientExpense.findMany({
       where: { clientId: id, ...recordWhere },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
@@ -147,7 +302,36 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
     db.matter.findMany({
       where: { clientId: id, ...(scope.all ? {} : { id: { in: [...scope.matterIds] } }) },
       orderBy: { reference: 'asc' },
-      select: { id: true, reference: true, name: true },
+      select: {
+        id: true,
+        reference: true,
+        name: true,
+        feeProfile: { select: { billingBasis: true, schedule: true, transactionType: true } },
+        hourlyAgreements: {
+          where: { active: true },
+          orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+          select: {
+            id: true,
+            agreementReference: true,
+            writtenAgreement: true,
+            signedByName: true,
+            signedAt: true,
+            effectiveFrom: true,
+            effectiveTo: true,
+            rates: {
+              orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'asc' }],
+              select: {
+                id: true,
+                label: true,
+                hourlyRate: true,
+                userId: true,
+                effectiveFrom: true,
+                effectiveTo: true,
+              },
+            },
+          },
+        },
+      },
     }),
   ]);
 
@@ -294,11 +478,19 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
       id: e.id,
       date: e.date.toISOString(),
       hours: e.hours,
+      minutes: e.minutes,
       description: e.description,
       rateAtEntry: e.rateAtEntry,
       loggedBy: e.loggedBy,
       loggedById: e.loggedById,
       createdAt: e.createdAt.toISOString(),
+      matterId: e.matterId,
+      matter: e.matter,
+      hourlyAgreementId: e.hourlyAgreementId,
+      hourlyAgreement: e.hourlyAgreement,
+      hourlyRateId: e.hourlyRateId,
+      hourlyRate: e.hourlyRate,
+      invoiceId: e.invoiceId,
     })),
     expenses: expenseRows,
     deposits: depositRows,
@@ -419,21 +611,68 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         { status: 403 }
       );
     }
-    const hours = Number(body?.hours);
-    if (!Number.isFinite(hours) || hours <= 0 || hours > 24) {
-      return NextResponse.json({ error: 'Hours must be a number between 0 and 24.' }, { status: 400 });
+    // v6.45 — hours may be expressed as whole hours + minutes. `hours` stays
+    // the billable decimal so every total and invoice keeps working, while
+    // `minutes` preserves the exact timing that was recorded.
+    let workedHours: number;
+    let workedMinutes: number | null = null;
+    if (body?.minutes !== undefined && body?.minutes !== null && body?.minutes !== '') {
+      const whole = body?.hours === undefined || body?.hours === null || body?.hours === '' ? 0 : Number(body.hours);
+      const mins = Number(body.minutes);
+      if (!Number.isInteger(whole) || whole < 0 || whole > 24) {
+        return NextResponse.json({ error: 'Whole hours must be a number between 0 and 24.' }, { status: 400 });
+      }
+      if (!Number.isInteger(mins) || mins < 0 || mins > 59) {
+        return NextResponse.json({ error: 'Minutes must be a whole number between 0 and 59.' }, { status: 400 });
+      }
+      workedHours = whole + mins / 60;
+      if (workedHours <= 0 || workedHours > 24) {
+        return NextResponse.json({ error: 'The worked time must be more than zero and no more than 24 hours.' }, { status: 400 });
+      }
+      workedMinutes = Math.round(workedHours * 60);
+    } else {
+      workedHours = Number(body?.hours);
+      if (!Number.isFinite(workedHours) || workedHours <= 0 || workedHours > 24) {
+        return NextResponse.json({ error: 'Hours must be a number between 0 and 24.' }, { status: 400 });
+      }
+      workedHours = money(workedHours);
     }
     const description =
       typeof body?.description === 'string' && body.description.trim().length > 0 ? body.description.trim().slice(0, 500) : null;
+    const matterId = typeof body?.matterId === 'string' && body.matterId.trim() ? body.matterId.trim() : null;
+    const hourlyAgreementId =
+      typeof body?.hourlyAgreementId === 'string' && body.hourlyAgreementId.trim() ? body.hourlyAgreementId.trim() : null;
+    const hourlyRateId =
+      typeof body?.hourlyRateId === 'string' && body.hourlyRateId.trim() ? body.hourlyRateId.trim() : null;
+
+    const attribution = await resolveTimeAttribution({
+      clientId: id,
+      clientRate: client.hourlyRate,
+      day: date,
+      hours: workedHours,
+      minutes: workedMinutes,
+      matterId,
+      agreementId: hourlyAgreementId,
+      rateId: hourlyRateId,
+      userId: user.id,
+    });
+    if (!attribution.ok) {
+      return NextResponse.json({ error: attribution.error }, { status: 400 });
+    }
 
     const entry = await db.timeEntry.create({
       data: {
         clientId: id,
+        matterId: attribution.value.matterId,
         date,
-        hours: money(hours),
+        hours: money(workedHours),
+        minutes: attribution.value.minutes,
         description,
-        // The price of the day: whatever the client's rate is RIGHT NOW.
-        rateAtEntry: client.hourlyRate,
+        hourlyAgreementId: attribution.value.hourlyAgreementId,
+        hourlyRateId: attribution.value.hourlyRateId,
+        // The price of the day: the written Part I rate where one applies,
+        // otherwise the client's rate RIGHT NOW.
+        rateAtEntry: attribution.value.rateAtEntry,
         loggedById: user.id,
         loggedBy: user.name,
       },
@@ -444,12 +683,21 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       user.role,
       'BILLING_HOURS_LOGGED',
       client.name,
-      `${entry.hours}h on ${entry.date.toISOString().slice(0, 10)}${description ? ` — ${description}` : ''}`
+      `${entry.hours}h on ${entry.date.toISOString().slice(0, 10)}${entry.matterId ? ` · matter ${entry.matterId}` : ''}${description ? ` — ${description}` : ''}`
     );
 
     // No money in the answer — lower staff get a receipt, not a ledger view.
     return NextResponse.json(
-      { entry: { id: entry.id, date: entry.date.toISOString(), hours: entry.hours, description: entry.description } },
+      {
+        entry: {
+          id: entry.id,
+          date: entry.date.toISOString(),
+          hours: entry.hours,
+          minutes: entry.minutes,
+          description: entry.description,
+          matterId: entry.matterId,
+        },
+      },
       { status: 201 }
     );
   }
@@ -633,13 +881,38 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
       }
     }
     let hours = entry.hours;
-    if (body?.hours !== undefined) {
-      const h = Number(body.hours);
-      if (!Number.isFinite(h) || h <= 0 || h > 24) {
-        return NextResponse.json({ error: 'Hours must be a number between 0 and 24.' }, { status: 400 });
+    let minutes = entry.minutes;
+    if (body?.minutes !== undefined || body?.hours !== undefined) {
+      if (body?.minutes !== undefined && body?.minutes !== null && body?.minutes !== '') {
+        const whole = body?.hours === undefined || body?.hours === null || body?.hours === ''
+          ? Math.floor(entry.hours)
+          : Number(body.hours);
+        const mins = Number(body.minutes);
+        if (!Number.isInteger(whole) || whole < 0 || whole > 24) {
+          return NextResponse.json({ error: 'Whole hours must be a number between 0 and 24.' }, { status: 400 });
+        }
+        if (!Number.isInteger(mins) || mins < 0 || mins > 59) {
+          return NextResponse.json({ error: 'Minutes must be a whole number between 0 and 59.' }, { status: 400 });
+        }
+        const total = whole + mins / 60;
+        if (total <= 0 || total > 24) {
+          return NextResponse.json({ error: 'The worked time must be more than zero and no more than 24 hours.' }, { status: 400 });
+        }
+        hours = money(total);
+        minutes = Math.round(total * 60);
+      } else {
+        const h = Number(body.hours);
+        if (!Number.isFinite(h) || h <= 0 || h > 24) {
+          return NextResponse.json({ error: 'Hours must be a number between 0 and 24.' }, { status: 400 });
+        }
+        hours = money(h);
+        minutes = null;
       }
-      hours = money(h);
-      if (hours !== entry.hours) changes.push(`${entry.hours}h → ${hours}h`);
+      if (hours !== entry.hours || minutes !== entry.minutes) {
+        changes.push(
+          `${entry.hours}h${entry.minutes ? ` (${entry.minutes}m)` : ''} → ${hours}h${minutes ? ` (${minutes}m)` : ''}`
+        );
+      }
     }
     let description = entry.description;
     if (body?.description !== undefined) {
@@ -648,7 +921,7 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
     }
 
     if (changes.length === 0) {
-      return NextResponse.json({ ok: true, changed: false, entry: { id: entry.id, date: entry.date.toISOString(), hours: entry.hours, description: entry.description } });
+      return NextResponse.json({ ok: true, changed: false, entry: { id: entry.id, date: entry.date.toISOString(), hours: entry.hours, minutes: entry.minutes, description: entry.description } });
     }
     if (entry.invoiceId) {
       return NextResponse.json(
@@ -659,7 +932,7 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
 
     const updated = await db.timeEntry.update({
       where: { id: rowId },
-      data: { date, hours, description },
+      data: { date, hours, minutes, description },
     });
 
     await writeAudit(
@@ -674,7 +947,7 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
     return NextResponse.json({
       ok: true,
       changed: true,
-      entry: { id: updated.id, date: updated.date.toISOString(), hours: updated.hours, description: updated.description },
+      entry: { id: updated.id, date: updated.date.toISOString(), hours: updated.hours, minutes: updated.minutes, description: updated.description },
     });
   }
 

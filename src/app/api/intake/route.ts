@@ -20,6 +20,7 @@ import { writeAudit } from '@/lib/server-audit';
 import { notifyManagement } from '@/lib/notify';
 import { INTAKE_TYPE_MESSAGE, isAllowedIntakeFile } from '@/lib/intake-files';
 import { classifyUpload } from '@/lib/upload-safety';
+import { ensureMatterFeeProfile } from '@/lib/matter-profile';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_FILES = 5;
@@ -164,6 +165,12 @@ export async function POST(request: Request) {
     const matter = await tx.matter.create({
       data: { name: matterTitleFinal, reference, clientId: client.id },
     });
+
+    // Version 6.45 — every matter gets its ONE opening fee profile in the same
+    // transaction that opens it. The intake form does not know the schedule, so
+    // the profile is deliberately blank and the fee screen flags it for
+    // configuration. Nothing about the client's legal matter is invented here.
+    await ensureMatterFeeProfile(tx, matter.id, { name: 'Client intake form' });
 
     // 3. The folder every upload lands in — the client's main folder.
     const folder = await tx.folder.create({

@@ -4,6 +4,7 @@ import { visibleMatterIdsForUser } from '@/lib/matter-access';
 import { calculateMatterEstimate, feeEventCounts } from '@/lib/aro-fees';
 import { loadMatterCalendarEvents } from '@/lib/billing-pricing';
 import { db } from '@/lib/db';
+import { BILLING_BASIS_PART_I, parsePartIiWorksheet } from '@/lib/matter-profile';
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
@@ -35,6 +36,9 @@ export async function GET(request: Request) {
       feeProfile: {
         select: {
           ruleSetId: true,
+          schedule: true,
+          billingBasis: true,
+          partIiWorksheet: true,
           transactionType: true,
           courtLevel: true,
           side: true,
@@ -86,6 +90,7 @@ export async function GET(request: Request) {
     );
   }
   const profile = {
+    schedule: fp.schedule,
     transactionType: fp.transactionType,
     courtLevel: fp.courtLevel,
     side: fp.side,
@@ -100,6 +105,7 @@ export async function GET(request: Request) {
     expectedAttendances: fp.expectedAttendances,
     expectedMentions: fp.expectedMentions,
     expectedHearings: fp.expectedHearings,
+    partIiWorksheet: parsePartIiWorksheet(fp.partIiWorksheet),
   };
 
   // Load active ARO rules for this rule set
@@ -111,6 +117,7 @@ export async function GET(request: Request) {
   const estimate = calculateMatterEstimate(profile, rules, {
     ruleSetVerified: true,
     eventCounts,
+    hourlyBasis: fp.billingBasis === BILLING_BASIS_PART_I,
   });
 
   return NextResponse.json({

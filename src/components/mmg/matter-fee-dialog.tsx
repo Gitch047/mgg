@@ -18,22 +18,24 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { BookOpen, Calculator, Coins, Info, Loader2, Plus, Send, Trash2, Wallet } from 'lucide-react';
+import { BookOpen, Calculator, CheckCircle2, Coins, FileSignature, Info, Loader2, Plus, Send, Trash2, TriangleAlert, Wallet } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   addMatterCostLine,
+  deactivateMatterHourlyAgreement,
   deleteMatterCostLine,
   fetchMatterFees,
   generateMatterEstimate,
   MmgApiError,
   patchMatterCostLine,
   saveMatterFeeProfile,
+  saveMatterHourlyAgreement,
   sendMatterCostLineDraft,
 } from '@/lib/mmg-api';
-import type { MatterCostLineRow, MatterFeesData } from '@/lib/mmg-types';
+import type { MatterCostLineRow, MatterFeesData, PartIiWorksheetRow } from '@/lib/mmg-types';
 
 const TRANSACTION_TYPES = [
-  'GENERAL', 'HIGH_COURT', 'SUBORDINATE', 'LAND_SALE', 'MORTGAGE', 'LEASE', 'DEBT', 'COMPANY', 'AUCTION', 'ELECTION', 'CONSTITUTIONAL',
+  'GENERAL', 'HIGH_COURT', 'SUBORDINATE', 'LAND_SALE', 'MORTGAGE', 'LEASE', 'DEBT', 'COMPANY', 'AUCTION', 'ELECTION', 'CONSTITUTIONAL', 'CRIMINAL',
 ];
 const COURT_LEVELS = ['HIGH_COURT', 'SUBORDINATE', 'REGISTRY', 'OTHER'];
 const SIDES = ['ANY', 'PLAINTIFF', 'DEFENDANT', 'VENDOR', 'PURCHASER', 'GRANTOR', 'GRANTEE'];
@@ -47,18 +49,20 @@ const FEE_MENUS = [
   { key: 'HC', group: 'Most used', label: 'High Court suits', hint: 'Schedule 6', schedule: 'Schedule 6', transactionType: 'HIGH_COURT', courtLevel: 'HIGH_COURT', side: 'ANY', basis: 'VALUE', amountField: 'subjectValue', amountLabel: 'Subject value of the claim (KES)', example: 'e.g. 450000' },
   { key: 'SUB', group: 'Most used', label: 'Subordinate Court suits', hint: 'Schedule 7', schedule: 'Schedule 7', transactionType: 'SUBORDINATE', courtLevel: 'SUBORDINATE', side: 'ANY', basis: 'VALUE', amountField: 'subjectValue', amountLabel: 'Subject value of the claim (KES)', example: 'e.g. 300000' },
   { key: 'LAND', group: 'Most used', label: 'Sale & purchase of land', hint: 'Schedule 1 · first scale', schedule: 'Schedule 1', transactionType: 'LAND_SALE', courtLevel: 'OTHER', side: 'ANY', basis: 'VALUE', amountField: 'subjectValue', amountLabel: 'Consideration or value (KES)', example: 'e.g. 8500000' },
+  { key: 'CRIMINAL', group: 'Criminal', label: 'Criminal defence', hint: 'Schedule 5 · Part II', schedule: 'Schedule 5', transactionType: 'CRIMINAL', courtLevel: '', side: 'ANY', basis: 'FIXED', amountField: '', amountLabel: 'Part II instruction fee (assessed below)', example: 'Milimani Law Courts' },
+  { key: 'DEBT', group: 'Criminal', label: 'Debt collection', hint: 'Schedule 5 · Part II item 7', schedule: 'Schedule 5', transactionType: 'DEBT', courtLevel: 'OTHER', side: 'ANY', basis: 'DEBT', amountField: 'debtAmount', amountLabel: 'Debt amount (KES)', example: 'e.g. 750000' },
   { key: 'SECURITY', group: 'Other schedules', label: 'Mortgages & charges', hint: 'Schedule 1 · second scale', schedule: 'Schedule 1', transactionType: 'MORTGAGE', courtLevel: 'OTHER', side: 'GRANTEE', basis: 'SECURITY', amountField: 'securedAmount', amountLabel: 'Secured amount (KES)', example: 'e.g. 6000000' },
   { key: 'LEASE', group: 'Other schedules', label: 'Leases & tenancies', hint: 'Schedule 2', schedule: 'Schedule 2', transactionType: 'LEASE', courtLevel: 'OTHER', side: 'ANY', basis: 'RENT', amountField: 'annualRent', amountLabel: 'Annual rent (KES)', example: 'e.g. 900000' },
   { key: 'COMPANY', group: 'Other schedules', label: 'Company incorporation', hint: 'Schedule 3', schedule: 'Schedule 3', transactionType: 'COMPANY', courtLevel: 'OTHER', side: 'ANY', basis: 'FIXED', amountField: 'agreedFee', amountLabel: 'Agreed fee (KES, optional)', example: 'Enter only if one was agreed' },
-  { key: 'DEBT', group: 'Other schedules', label: 'Debt collection', hint: 'Schedule 5', schedule: 'Schedule 5', transactionType: 'DEBT', courtLevel: 'OTHER', side: 'ANY', basis: 'DEBT', amountField: 'debtAmount', amountLabel: 'Debt amount (KES)', example: 'e.g. 750000' },
   { key: 'SPECIAL', group: 'Other schedules', label: 'Election & constitutional work', hint: 'Schedule 6 or 7', schedule: 'Schedule 6', transactionType: 'ELECTION', courtLevel: 'HIGH_COURT', side: 'ANY', basis: 'FIXED', amountField: 'courtName', amountLabel: 'Court name', example: 'High Court at Nairobi' },
 ] as const;
+const MENU_GROUPS = ['Most used', 'Criminal', 'Other schedules'] as const;
 
 const HEADINGS: Record<string, string> = {
   GENERAL: 'General matter', HIGH_COURT: 'High Court suit', SUBORDINATE: 'Subordinate Court suit',
   LAND_SALE: 'Land sale or purchase', MORTGAGE: 'Mortgage or charge', LEASE: 'Lease or tenancy',
   DEBT: 'Debt collection', COMPANY: 'Company work', AUCTION: 'Auction', ELECTION: 'Election petition',
-  CONSTITUTIONAL: 'Constitutional application', HIGH_COURT_: 'High Court', SUBORDINATE_: 'Subordinate Court',
+  CONSTITUTIONAL: 'Constitutional application', CRIMINAL: 'Criminal defence', HIGH_COURT_: 'High Court', SUBORDINATE_: 'Subordinate Court',
   REGISTRY: 'Registry', OTHER: 'Other / not court-specific', ANY: 'Any side', PLAINTIFF: 'Plaintiff',
   DEFENDANT: 'Defendant', VENDOR: 'Vendor', PURCHASER: 'Purchaser', GRANTOR: 'Grantor', GRANTEE: 'Grantee',
 };
@@ -98,6 +102,123 @@ function statusClass(status: string): string {
 
 function detailError(err: unknown, fallback: string): string {
   return err instanceof MmgApiError ? err.errorText : err instanceof Error ? err.message : fallback;
+}
+
+// Schedule 5 Part II, item 1: the statutory factors the authorised person
+// weighs. They are recorded in words; the system never turns them into a
+// figure on its own.
+const PART_II_FACTORS = [
+  ['careLabour', 'Care and labour', 'The time, skill and effort the work actually took.'],
+  ['papers', 'Papers', 'The number and length of the papers drawn, perused or copied.'],
+  ['importance', 'Nature and importance', 'What the matter meant to the client and to the administration of justice.'],
+  ['value', 'Amount or value', 'The value of what was at stake, not merely the sum claimed.'],
+  ['partyInterests', 'Party interests', 'The interests of the parties and the result secured.'],
+  ['complexity', 'Complexity', 'The difficulty of the law and facts, including novel points.'],
+  ['otherCircumstances', 'Other circumstances', 'Anything else the Order requires to be weighed.'],
+] as const;
+
+// Every separately chargeable Schedule 5 Part II item, with its exact figure.
+const PART_II_QUANTITIES = [
+  ['drawing', 'Drawings', 'KES 250 each'],
+  ['engrossing', 'Engrossments', 'KES 50 each'],
+  ['fairCopying', 'Fair copies', 'KES 30 each'],
+  ['perusing', 'Perusals', 'KES 70 each'],
+  ['attendanceQuarterHours', 'Attendance — 15 minutes or part', 'KES 1,000 each'],
+  ['telephoneQuarterHours', 'Routine phone calls — 15 minutes or part', 'KES 150 each'],
+  ['timeQuarterHours', 'Time engaged — 15 minutes or part, in lieu of an item', 'KES 7,000 each'],
+  ['letters', 'Letters written', 'KES 300 each'],
+  ['letterFolios', 'Letter folios', 'KES 200 each'],
+  ['receivingLetters', 'Letters received and perused', 'KES 150 each'],
+  ['receivingLetterFolios', 'Received letter folios', 'KES 70 each'],
+  ['formalOpinion', 'Formal written opinions (statutory minimum)', 'not less than KES 35,000 each'],
+  ['journeyDays', 'Journey from home — full days of 7 hours or more', 'KES 15,000 each'],
+  ['journeyHours', 'Journey from home — hours (under 7 hours)', 'KES 2,500 each'],
+] as const;
+
+function emptyWorksheet(): PartIiWorksheetRow {
+  return {
+    careLabour: '',
+    papers: '',
+    importance: '',
+    value: '',
+    partyInterests: '',
+    complexity: '',
+    otherCircumstances: '',
+    instructionFee: null,
+    quantities: {
+      drawing: 0,
+      engrossing: 0,
+      fairCopying: 0,
+      perusing: 0,
+      attendanceQuarterHours: 0,
+      telephoneQuarterHours: 0,
+      timeQuarterHours: 0,
+      letters: 0,
+      letterFolios: 0,
+      receivingLetters: 0,
+      receivingLetterFolios: 0,
+      formalOpinion: null,
+      journeyDays: 0,
+      journeyHours: 0,
+    },
+  };
+}
+
+const BILLING_BASIS_PART_I = 'SCHEDULE_5_PART_I';
+const BILLING_BASIS_PART_II = 'SCHEDULE_5_PART_II';
+
+function yesNo(value: boolean): string {
+  return value ? 'Yes' : 'No';
+}
+
+function CompletenessPanel({ data }: { data: MatterFeesData }) {
+  const completeness = data.completeness;
+  if (!completeness) return null;
+  const complete = completeness.state === 'COMPLETE';
+  const missingProfile = completeness.state === 'MISSING';
+  return (
+    <div
+      className={`rounded-md border p-3 text-xs ${
+        complete
+          ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+          : missingProfile
+            ? 'border-rose-300 bg-rose-50 text-rose-950'
+            : 'border-amber-300 bg-amber-50 text-amber-950'
+      }`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        {complete ? <CheckCircle2 className="h-4 w-4" /> : <TriangleAlert className="h-4 w-4" />}
+        <p className="font-semibold">
+          {complete
+            ? 'Opening fee profile is complete'
+            : missingProfile
+              ? 'No opening fee profile'
+              : 'Opening fee profile needs configuration'}
+        </p>
+        <Badge variant="outline" className="bg-white/70 text-[10px]">
+          {completeness.state.replace(/_/g, ' ').toLowerCase()}
+        </Badge>
+      </div>
+      <p className="mt-1">
+        Schedule: <strong>{completeness.schedule ?? 'not set'}</strong> · Matter type:{' '}
+        <strong>{completeness.transactionType ?? 'not set'}</strong>
+        {completeness.billingBasis ? (
+          <> · Basis: <strong>{completeness.billingBasis === BILLING_BASIS_PART_I ? 'Part I (hourly)' : 'Part II (assessment)'}</strong></>
+        ) : null}
+      </p>
+      {!complete && completeness.missing.length > 0 && (
+        <ul className="mt-1 list-disc space-y-0.5 pl-4">
+          {completeness.missing.map((item) => <li key={item}>{item}</li>)}
+        </ul>
+      )}
+      {completeness.criminal && (
+        <p className="mt-1 font-medium">
+          Criminal costs are governed by paragraph 49A and taxed under Schedule 5, whatever the court level. Part II is the
+          default assessment; a written and signed Part I agreement may replace it.
+        </p>
+      )}
+    </div>
+  );
 }
 
 function CostLineRow({
@@ -275,6 +396,24 @@ export function MatterFeeDialog({
   const [defended, setDefended] = useState(true);
   const [vatApplicable, setVatApplicable] = useState(false);
   const [manual, setManual] = useState({ label: '', kind: 'OTHER', expenseType: 'OTHER', quantity: '1', unitAmount: '0', reason: '' });
+  // Version 6.45 — Schedule 5 Part II worksheet, the paragraph 22 election and
+  // the written Part I agreement form all live beside the profile form.
+  const [partIi, setPartIi] = useState<PartIiWorksheetRow>(emptyWorksheet);
+  const [electionInWriting, setElectionInWriting] = useState(false);
+  const [electionReference, setElectionReference] = useState('');
+  const [agreement, setAgreement] = useState({
+    agreementReference: '',
+    writtenAgreement: false,
+    signedByName: '',
+    signedAt: '',
+    effectiveFrom: new Date().toISOString().slice(0, 10),
+    effectiveTo: '',
+    notes: '',
+  });
+  const [agreementRates, setAgreementRates] = useState([
+    { label: '', hourlyRate: '', effectiveFrom: new Date().toISOString().slice(0, 10), effectiveTo: '' },
+  ]);
+  const [agreementBusy, setAgreementBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -299,12 +438,16 @@ export function MatterFeeDialog({
         expectedAttendances: str(p?.expectedAttendances ?? 0),
         expectedMentions: str(p?.expectedMentions ?? 0),
         expectedHearings: str(p?.expectedHearings ?? 0),
+        billingBasis: str(p?.billingBasis),
         assumptions: str(p?.assumptions),
         notes: str(p?.notes),
       });
       setSelectedMenu(menuKeyFor(p));
       setDefended(p?.defended ?? true);
       setVatApplicable(p?.vatApplicable ?? false);
+      setPartIi(res.partIiWorksheet ?? emptyWorksheet());
+      setElectionInWriting(p?.electionInWriting ?? false);
+      setElectionReference(str(p?.electionReference));
     } catch (err) {
       toast.error(detailError(err, 'Could not load this matter’s fee estimate.'));
     } finally {
@@ -335,6 +478,12 @@ export function MatterFeeDialog({
       courtLevel: menu.courtLevel,
       side: menu.side,
       basis: menu.basis,
+      // Criminal work defaults to the Part II alternative assessment. Debt
+      // collection is the inclusive item 7 scale, so it carries no election.
+      billingBasis:
+        menu.schedule === 'Schedule 5' && menu.transactionType !== 'DEBT'
+          ? current.billingBasis || BILLING_BASIS_PART_II
+          : '',
     }));
   };
 
@@ -352,6 +501,11 @@ export function MatterFeeDialog({
         expectedAttendances: num(form.expectedAttendances) ?? 0,
         expectedMentions: num(form.expectedMentions) ?? 0,
         expectedHearings: num(form.expectedHearings) ?? 0,
+        // Version 6.45 — the Part II worksheet and the paragraph 22 election
+        // are part of the same profile, so they save in the same request.
+        partIiWorksheet: partIi,
+        electionInWriting,
+        electionReference: electionReference.trim() || null,
         defended,
         vatApplicable,
       });
@@ -377,6 +531,72 @@ export function MatterFeeDialog({
       toast.error(detailError(err, 'Could not generate the estimate.'));
     } finally {
       setBusy(false);
+    }
+  };
+
+  // Version 6.45 — a Part I rate is only lawful on a written agreement that the
+  // client signed. The server enforces that; the form mirrors the sequence so
+  // the person recording it sees what is still missing.
+  const saveAgreement = async () => {
+    const rates = agreementRates
+      .filter((rate) => rate.label.trim() && (num(rate.hourlyRate) ?? 0) > 0)
+      .map((rate) => ({
+        label: rate.label.trim(),
+        hourlyRate: num(rate.hourlyRate) ?? 0,
+        effectiveFrom: rate.effectiveFrom,
+        effectiveTo: rate.effectiveTo || null,
+      }));
+    if (!agreement.agreementReference.trim()) {
+      toast.error('Record the written agreement reference.');
+      return;
+    }
+    if (rates.length === 0) {
+      toast.error('Add at least one hourly rate.');
+      return;
+    }
+    setAgreementBusy(true);
+    try {
+      await saveMatterHourlyAgreement(userId, matterId, {
+        agreementReference: agreement.agreementReference.trim(),
+        writtenAgreement: agreement.writtenAgreement,
+        signedByName: agreement.signedByName.trim() || null,
+        signedAt: agreement.signedAt || null,
+        effectiveFrom: agreement.effectiveFrom,
+        effectiveTo: agreement.effectiveTo || null,
+        notes: agreement.notes.trim() || null,
+        active: true,
+        rates,
+      });
+      setAgreement({
+        agreementReference: '',
+        writtenAgreement: false,
+        signedByName: '',
+        signedAt: '',
+        effectiveFrom: new Date().toISOString().slice(0, 10),
+        effectiveTo: '',
+        notes: '',
+      });
+      setAgreementRates([{ label: '', hourlyRate: '', effectiveFrom: new Date().toISOString().slice(0, 10), effectiveTo: '' }]);
+      toast.success('Written hourly agreement recorded.');
+      await refresh();
+    } catch (err) {
+      toast.error(detailError(err, 'Could not record this hourly agreement.'));
+    } finally {
+      setAgreementBusy(false);
+    }
+  };
+
+  const deactivateAgreement = async (agreementId: string, reference: string) => {
+    if (!window.confirm(`Deactivate the hourly agreement ${reference}? Existing time entries keep the rate they were logged at.`)) return;
+    setAgreementBusy(true);
+    try {
+      await deactivateMatterHourlyAgreement(userId, matterId, agreementId);
+      toast.success('Hourly agreement deactivated.');
+      await refresh();
+    } catch (err) {
+      toast.error(detailError(err, 'Could not deactivate this agreement.'));
+    } finally {
+      setAgreementBusy(false);
     }
   };
 
@@ -417,6 +637,46 @@ export function MatterFeeDialog({
     ? `${activeRuleSet.name} v${activeRuleSet.version}`
     : 'No rule set selected';
   const ruleSetSource = activeRuleSet?.source ?? 'No ARO source recorded for this rule set.';
+  // Version 6.45 — Schedule 5 splits into the written hourly alternative
+  // (Part I) and the assessed alternative (Part II). Debt collection is the
+  // inclusive item 7 scale and is not an election, so it shows neither panel.
+  const scheduleFive = form.schedule === 'Schedule 5';
+  const debtCollection = form.transactionType === 'DEBT';
+  const scheduleFiveElection = scheduleFive && !debtCollection;
+  const criminalMatter = form.transactionType === 'CRIMINAL';
+  const partTwo = scheduleFiveElection && form.billingBasis !== BILLING_BASIS_PART_I;
+  const partOne = scheduleFiveElection && form.billingBasis === BILLING_BASIS_PART_I;
+
+  const setFactor = (key: typeof PART_II_FACTORS[number][0], value: string) =>
+    setPartIi((current) => ({ ...current, [key]: value }));
+
+  const setQuantity = (key: keyof PartIiWorksheetRow['quantities'], value: string, optional = false) =>
+    setPartIi((current) => ({
+      ...current,
+      quantities: {
+        ...current.quantities,
+        [key]: optional ? (value.trim() === '' ? null : num(value)) : num(value) ?? 0,
+      },
+    }));
+
+  // The separately chargeable Schedule 5 items, using the exact statutory
+  // figures. This is a preview of the items only; the instruction fee above is
+  // a human assessment and is shown separately.
+  const partTwoItemsTotal =
+    partIi.quantities.drawing * 250 +
+    partIi.quantities.engrossing * 50 +
+    partIi.quantities.fairCopying * 30 +
+    partIi.quantities.perusing * 70 +
+    partIi.quantities.attendanceQuarterHours * 1000 +
+    partIi.quantities.telephoneQuarterHours * 150 +
+    partIi.quantities.timeQuarterHours * 7000 +
+    partIi.quantities.letters * 300 +
+    partIi.quantities.letterFolios * 200 +
+    partIi.quantities.receivingLetters * 150 +
+    partIi.quantities.receivingLetterFolios * 70 +
+    (partIi.quantities.formalOpinion ?? 0) +
+    partIi.quantities.journeyDays * 15000 +
+    partIi.quantities.journeyHours * 2500;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -446,6 +706,8 @@ export function MatterFeeDialog({
                 </ul>
               </div>
             )}
+
+            <CompletenessPanel data={data} />
 
             {/* Version 6.44 — the diary is an input to the estimate, not a
                 separate world. Show the dates that will be folded in. */}
@@ -580,7 +842,7 @@ export function MatterFeeDialog({
                       You can still change each field underneath. No figure is copied from another calculator.
                     </p>
                   </div>
-                  {(['Most used', 'Other schedules'] as const).map((group) => (
+                  {MENU_GROUPS.map((group) => (
                     <div key={group} className="space-y-1.5">
                       <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-slate-500">{group}</p>
                       <div className="flex flex-wrap gap-2">
@@ -752,6 +1014,370 @@ export function MatterFeeDialog({
                 </div>
               </CardContent>
             </Card>
+
+            {/* Version 6.45 — Schedule 5 has two lawful bases for the same
+                work: the written hourly agreement (Part I) or the assessed
+                Part II scale. They are alternatives, never additive. */}
+            {scheduleFiveElection && (
+              <Card className="border-indigo-200 bg-indigo-50/30">
+                <CardContent className="space-y-4 p-4">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-sm font-semibold text-indigo-950">
+                      <FileSignature className="h-4 w-4" /> Schedule 5 — choose one basis
+                    </h3>
+                    <p className="mt-0.5 text-xs text-indigo-900">
+                      Part I (hourly under a written agreement) and Part II (assessment by an authorised person) are
+                      alternative bases for the same work. The system keeps both visible for comparison but bills only one.
+                    </p>
+                  </div>
+
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => setField('billingBasis', BILLING_BASIS_PART_II)}
+                      className={`rounded-lg border p-3 text-left disabled:cursor-not-allowed disabled:opacity-60 ${
+                        form.billingBasis === BILLING_BASIS_PART_II
+                          ? 'border-indigo-700 bg-white ring-1 ring-indigo-300'
+                          : 'border-slate-300 bg-white/70'
+                      }`}
+                    >
+                      <span className="block text-xs font-semibold">Part II — alternative assessment</span>
+                      <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                        An authorised person assesses a fair and reasonable instruction fee on the statutory factors;
+                        separately chargeable items are added at their exact figures.
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => setField('billingBasis', BILLING_BASIS_PART_I)}
+                      className={`rounded-lg border p-3 text-left disabled:cursor-not-allowed disabled:opacity-60 ${
+                        form.billingBasis === BILLING_BASIS_PART_I
+                          ? 'border-indigo-700 bg-white ring-1 ring-indigo-300'
+                          : 'border-slate-300 bg-white/70'
+                      }`}
+                    >
+                      <span className="block text-xs font-semibold">Part I — written hourly agreement</span>
+                      <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                        {criminalMatter
+                          ? 'Requires the client’s written and signed agreement under section 45(1)(c) of the Advocates Act.'
+                          : 'Requires a written agreement signed by the client, with its rates and effective dates.'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {canEdit && (
+                    <Button size="sm" variant="outline" className="h-8" onClick={() => void saveProfile()} disabled={busy}>
+                      Save billing basis
+                    </Button>
+                  )}
+
+                  {partTwo && (
+                    <div className="space-y-4 rounded-xl border border-indigo-200 bg-white p-3">
+                      <div>
+                        <h4 className="text-sm font-semibold">Part II worksheet — the statutory factors</h4>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          Record what the authorised person weighed. The system never turns these words into the
+                          instruction fee; that figure must be entered by the person assessing it.
+                        </p>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {PART_II_FACTORS.map(([key, label, hint]) => (
+                          <div className="space-y-1" key={key}>
+                            <Label htmlFor={`factor-${key}`}>{label}</Label>
+                            <Textarea
+                              id={`factor-${key}`}
+                              value={partIi[key]}
+                              onChange={(e) => setFactor(key, e.target.value)}
+                              disabled={!canEdit}
+                              rows={2}
+                              placeholder={hint}
+                            />
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <Label htmlFor="part2-instruction">Instruction fee assessed by an authorised person (KES)</Label>
+                          <Input
+                            id="part2-instruction"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={partIi.instructionFee === null ? '' : String(partIi.instructionFee)}
+                            onChange={(e) => setPartIi((current) => ({ ...current, instructionFee: num(e.target.value) }))}
+                            disabled={!canEdit}
+                            placeholder="Enter the authorised figure — never generated"
+                          />
+                          <p className="text-[11px] text-muted-foreground">
+                            Part II, item 1. This is a human assessment, not a band lookup.
+                          </p>
+                        </div>
+                        <div className="rounded-md border border-indigo-200 bg-indigo-50 p-2 text-xs text-indigo-950">
+                          <p className="font-medium">Separately chargeable items</p>
+                          <p className="mt-1 tabular-nums">{money(partTwoItemsTotal)}</p>
+                          <p className="mt-0.5 text-[11px]">
+                            Exact figures only: drawings 250 · engrossing 50 · fair copies 30 · perusal 70 · attendance
+                            1,000 per 15 min · calls 150 · time 7,000 per 15 min · letters 300 / folio 200 · received
+                            150 / folio 70 · formal opinion minimum 35,000 · journey 15,000 per day or 2,500 per hour.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <h5 className="text-xs font-semibold">Separately chargeable quantities</h5>
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                          {PART_II_QUANTITIES.map(([key, label, figure]) => {
+                            const raw = partIi.quantities[key];
+                            return (
+                              <div className="space-y-1" key={key}>
+                                <Label htmlFor={`qty2-${key}`} className="text-[11px]">{label}</Label>
+                                <Input
+                                  id={`qty2-${key}`}
+                                  type="number"
+                                  min="0"
+                                  step={key === 'formalOpinion' || key === 'journeyHours' ? '0.01' : '1'}
+                                  value={raw === null ? '' : String(raw)}
+                                  onChange={(e) => setQuantity(key, e.target.value, key === 'formalOpinion')}
+                                  disabled={!canEdit}
+                                  className="h-8 text-xs"
+                                />
+                                <p className="text-[10px] text-muted-foreground">{figure}</p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {canEdit && (
+                        <Button size="sm" className="h-8" onClick={() => void saveProfile()} disabled={busy}>
+                          Save Part II worksheet
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
+                  {partOne && (
+                    <div className="space-y-4 rounded-xl border border-indigo-200 bg-white p-3">
+                      <div>
+                        <h4 className="text-sm font-semibold">Part I — written hourly agreement</h4>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          {criminalMatter
+                            ? 'Section 45(1)(c) of the Advocates Act requires a written agreement signed by the client for criminal work. Record the document, its rates and the day each rate applies from.'
+                            : 'Part I applies only under a written agreement signed by the client. Record the document, its rates and the day each rate applies from.'}
+                        </p>
+                      </div>
+
+                      {(data.hourlyAgreements?.length ?? 0) === 0 ? (
+                        <p className="rounded-md border border-dashed px-3 py-3 text-xs text-muted-foreground">
+                          No hourly agreement recorded yet. Until one is written and signed, this matter cannot be
+                          billed by time.
+                        </p>
+                      ) : (
+                        <ul className="space-y-2">
+                          {data.hourlyAgreements.map((row) => (
+                            <li key={row.id} className="rounded-md border bg-slate-50 p-2.5 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <p className="font-semibold">{row.agreementReference}</p>
+                                  <p className="text-[11px] text-muted-foreground">
+                                    {row.effectiveFrom.slice(0, 10)}
+                                    {row.effectiveTo ? ` → ${row.effectiveTo.slice(0, 10)}` : ' onwards'} ·{' '}
+                                    written {yesNo(row.writtenAgreement).toLowerCase()} · signed{' '}
+                                    {row.signedByName ?? 'not recorded'}
+                                    {row.signedAt ? ` on ${row.signedAt.slice(0, 10)}` : ''}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <Badge variant="outline" className={row.active ? 'border-emerald-300 bg-emerald-50' : 'border-slate-300 bg-slate-100'}>
+                                    {row.active ? 'active' : 'inactive'}
+                                  </Badge>
+                                  {canEdit && row.active && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 text-muted-foreground hover:text-destructive"
+                                      disabled={agreementBusy}
+                                      onClick={() => void deactivateAgreement(row.id, row.agreementReference)}
+                                    >
+                                      Deactivate
+                                    </Button>
+                                  )}
+                                </div>
+                              </div>
+                              <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                                {row.rates.map((rate) => (
+                                  <li key={rate.id} className="rounded bg-white px-2 py-1 tabular-nums">
+                                    {rate.label} · {money(rate.hourlyRate)}/h
+                                    <span className="text-muted-foreground">
+                                      {' '}from {rate.effectiveFrom.slice(0, 10)}
+                                      {rate.effectiveTo ? ` to ${rate.effectiveTo.slice(0, 10)}` : ''}
+                                      {rate.user ? ` · ${rate.user.name}` : ''}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {canEdit && (
+                        <div className="space-y-3 rounded-md border border-slate-200 p-2.5">
+                          <p className="text-xs font-semibold">Record a written agreement</p>
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1">
+                              <Label htmlFor="agr-ref">Agreement reference</Label>
+                              <Input
+                                id="agr-ref"
+                                value={agreement.agreementReference}
+                                onChange={(e) => setAgreement({ ...agreement, agreementReference: e.target.value })}
+                                placeholder="e.g. Client agreement dated 4 Dec 2026"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor="agr-signed">Signed by (client or authorised agent)</Label>
+                              <Input
+                                id="agr-signed"
+                                value={agreement.signedByName}
+                                onChange={(e) => setAgreement({ ...agreement, signedByName: e.target.value })}
+                                placeholder="Full name"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor="agr-effective">Effective from</Label>
+                              <Input
+                                id="agr-effective"
+                                type="date"
+                                value={agreement.effectiveFrom}
+                                onChange={(e) => setAgreement({ ...agreement, effectiveFrom: e.target.value })}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor="agr-signedat">Client signed on</Label>
+                              <Input
+                                id="agr-signedat"
+                                type="date"
+                                value={agreement.signedAt}
+                                onChange={(e) => setAgreement({ ...agreement, signedAt: e.target.value })}
+                              />
+                            </div>
+                          </div>
+                          <label className="flex items-center gap-2 text-xs text-slate-800">
+                            <input
+                              type="checkbox"
+                              checked={agreement.writtenAgreement}
+                              onChange={(e) => setAgreement({ ...agreement, writtenAgreement: e.target.checked })}
+                            />
+                            The agreement is in writing and signed by the client
+                          </label>
+
+                          <div className="space-y-2">
+                            <p className="text-xs font-semibold">Rates</p>
+                            {agreementRates.map((rate, index) => (
+                              <div className="grid gap-2 sm:grid-cols-[1fr_120px_150px_150px_auto]" key={index}>
+                                <Input
+                                  value={rate.label}
+                                  onChange={(e) => setAgreementRates((current) => current.map((row, i) => i === index ? { ...row, label: e.target.value } : row))}
+                                  placeholder={index === 0 ? 'e.g. Partner' : 'e.g. Associate'}
+                                  className="h-8 text-xs"
+                                />
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={rate.hourlyRate}
+                                  onChange={(e) => setAgreementRates((current) => current.map((row, i) => i === index ? { ...row, hourlyRate: e.target.value } : row))}
+                                  placeholder="KES / hour"
+                                  className="h-8 text-xs"
+                                />
+                                <Input
+                                  type="date"
+                                  value={rate.effectiveFrom}
+                                  onChange={(e) => setAgreementRates((current) => current.map((row, i) => i === index ? { ...row, effectiveFrom: e.target.value } : row))}
+                                  className="h-8 text-xs"
+                                />
+                                <Input
+                                  type="date"
+                                  value={rate.effectiveTo}
+                                  onChange={(e) => setAgreementRates((current) => current.map((row, i) => i === index ? { ...row, effectiveTo: e.target.value } : row))}
+                                  className="h-8 text-xs"
+                                />
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-8 px-2 text-muted-foreground hover:text-destructive"
+                                  disabled={agreementRates.length === 1}
+                                  onClick={() => setAgreementRates((current) => current.filter((_, i) => i !== index))}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            ))}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 gap-1"
+                              onClick={() => setAgreementRates((current) => [...current, { label: '', hourlyRate: '', effectiveFrom: agreement.effectiveFrom, effectiveTo: '' }])}
+                            >
+                              <Plus className="h-3.5 w-3.5" /> Add rate
+                            </Button>
+                          </div>
+
+                          <div className="space-y-1">
+                            <Label htmlFor="agr-notes">Notes</Label>
+                            <Textarea
+                              id="agr-notes"
+                              rows={2}
+                              value={agreement.notes}
+                              onChange={(e) => setAgreement({ ...agreement, notes: e.target.value })}
+                              placeholder="Where the signed document is filed, or any limits agreed"
+                            />
+                          </div>
+
+                          <Button size="sm" className="h-8 gap-1" onClick={() => void saveAgreement()} disabled={agreementBusy}>
+                            {agreementBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileSignature className="h-3.5 w-3.5" />}
+                            Save written agreement
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {!criminalMatter && (
+                    <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-950">
+                      <p className="font-semibold">Paragraph 22 election — non-criminal work</p>
+                      <p>
+                        Electing Schedule 5 for non-criminal work must be communicated to the client in writing, and the
+                        minimum-fee safeguards still apply. Record the communication before relying on this basis.
+                      </p>
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={electionInWriting}
+                          disabled={!canEdit}
+                          onChange={(e) => setElectionInWriting(e.target.checked)}
+                        />
+                        The paragraph 22 election was communicated to the client in writing
+                      </label>
+                      <div className="space-y-1">
+                        <Label htmlFor="election-ref">Election reference</Label>
+                        <Input
+                          id="election-ref"
+                          value={electionReference}
+                          onChange={(e) => setElectionReference(e.target.value)}
+                          disabled={!canEdit}
+                          placeholder="e.g. Letter to client dated 4 Dec 2026"
+                          className="h-8"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
 
             <Card>
               <CardContent className="space-y-3 p-4">

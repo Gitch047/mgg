@@ -411,12 +411,90 @@ export interface MatterFeeProfileRow {
   expectedAttendances: number;
   expectedMentions: number;
   expectedHearings: number;
+  // Version 6.45 — Schedule 5 alternative bases and the Part II worksheet.
+  billingBasis: string | null;
+  partIiWorksheet: string | null;
+  electionInWriting: boolean;
+  electionReference: string | null;
   assumptions: string | null;
   notes: string | null;
   createdBy: string;
   updatedBy: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Version 6.45 — the derived answer to "can this profile be quoted from?". */
+export interface ProfileCompletenessRow {
+  state: 'MISSING' | 'NEEDS_CONFIGURATION' | 'COMPLETE';
+  missing: string[];
+  schedule: string | null;
+  transactionType: string | null;
+  criminal: boolean;
+  billingBasis: string | null;
+}
+
+export interface MatterHourlyRateRow {
+  id: string;
+  agreementId: string;
+  label: string;
+  userId: string | null;
+  user: { id: string; name: string } | null;
+  hourlyRate: number;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  createdAt: string;
+}
+
+export interface MatterHourlyAgreementRow {
+  id: string;
+  matterId: string;
+  basis: string;
+  agreementReference: string;
+  writtenAgreement: boolean;
+  signedByName: string | null;
+  signedAt: string | null;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  notes: string | null;
+  active: boolean;
+  createdBy: string;
+  createdById: string | null;
+  createdAt: string;
+  updatedBy: string | null;
+  updatedAt: string;
+  rates: MatterHourlyRateRow[];
+}
+
+/** Version 6.45 — the statutory Part II factors and the separately chargeable
+ *  item quantities. The instruction fee is a human assessment. */
+export interface PartIiWorksheetRow {
+  careLabour: string;
+  papers: string;
+  importance: string;
+  value: string;
+  partyInterests: string;
+  complexity: string;
+  otherCircumstances: string;
+  instructionFee: number | null;
+  assessedBy?: string;
+  assessedAt?: string;
+  quantities: {
+    drawing: number;
+    engrossing: number;
+    fairCopying: number;
+    perusing: number;
+    attendanceQuarterHours: number;
+    telephoneQuarterHours: number;
+    timeQuarterHours: number;
+    letters: number;
+    letterFolios: number;
+    receivingLetters: number;
+    receivingLetterFolios: number;
+    formalOpinion: number | null;
+    journeyDays: number;
+    journeyHours: number;
+  };
 }
 
 export interface MatterCostLineRow {
@@ -467,6 +545,11 @@ export interface MatterFeesData {
   /** Server-computed: true only when this user may change the figures. */
   canEdit: boolean;
   profile: MatterFeeProfileRow | null;
+  // Version 6.45 — profile presence/configuration, the Part II worksheet and
+  // the written Part I agreements, all in the one payload the dialog needs.
+  completeness: ProfileCompletenessRow;
+  partIiWorksheet: PartIiWorksheetRow | null;
+  hourlyAgreements: MatterHourlyAgreementRow[];
   lines: MatterCostLineRow[];
   ruleSets: AroRuleSetRow[];
   totals: { professional: number; disbursements: number; vat: number; total: number };
@@ -645,11 +728,20 @@ export interface TimeEntryRow {
   id: string;
   date: string;
   hours: number;
+  minutes: number | null;
   description: string | null;
   rateAtEntry: number | null;
   loggedBy: string;
   loggedById: string | null;
   createdAt: string;
+  // Version 6.45 — matter attribution and the written Part I rate snapshot.
+  matterId: string | null;
+  matter: { id: string; reference: string; name: string } | null;
+  hourlyAgreementId: string | null;
+  hourlyAgreement: { id: string; agreementReference: string } | null;
+  hourlyRateId: string | null;
+  hourlyRate: { id: string; label: string; hourlyRate: number } | null;
+  invoiceId: string | null;
 }
 
 // Version 6.19 — one charged-through disbursement (court filing, land
@@ -749,7 +841,31 @@ export interface ClientBillingData {
   expenses: ClientExpenseRow[];
   deposits: ClientDepositRow[];
   invoices: InvoiceRow[];
-  matters: { id: string; reference: string; name: string }[];
+  matters: Array<{
+    id: string;
+    reference: string;
+    name: string;
+    // Version 6.45 — enough to decide whether logging time needs a written
+    // Part I agreement and which rate applies.
+    feeProfile: { billingBasis: string | null; schedule: string | null; transactionType: string | null } | null;
+    hourlyAgreements: Array<{
+      id: string;
+      agreementReference: string;
+      writtenAgreement: boolean;
+      signedByName: string | null;
+      signedAt: string | null;
+      effectiveFrom: string;
+      effectiveTo: string | null;
+      rates: Array<{
+        id: string;
+        label: string;
+        hourlyRate: number;
+        userId: string | null;
+        effectiveFrom: string;
+        effectiveTo: string | null;
+      }>;
+    }>;
+  }>;
   draftSummary: {
     forecast: number;
     overdueForecast: number;
