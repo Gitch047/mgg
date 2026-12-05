@@ -33,6 +33,7 @@ import {
   sendMatterCostLineDraft,
 } from '@/lib/mmg-api';
 import type { MatterCostLineRow, MatterFeesData, PartIiWorksheetRow } from '@/lib/mmg-types';
+import { PARAGRAPH_49A, SECTION_45_1_C } from '@/lib/aro-statute';
 
 const TRANSACTION_TYPES = [
   'GENERAL', 'HIGH_COURT', 'SUBORDINATE', 'LAND_SALE', 'MORTGAGE', 'LEASE', 'DEBT', 'COMPANY', 'AUCTION', 'ELECTION', 'CONSTITUTIONAL', 'CRIMINAL',
@@ -171,6 +172,21 @@ function yesNo(value: boolean): string {
   return value ? 'Yes' : 'No';
 }
 
+function StatuteQuote({
+  citation,
+  text,
+}: {
+  citation: string;
+  text: string;
+}) {
+  return (
+    <blockquote className="mt-1 rounded-r border-l-2 border-indigo-400 bg-white/70 px-2 py-1 text-[11px] text-slate-700">
+      <span className="block not-italic font-semibold text-slate-800">{citation}</span>
+      <span className="italic">“{text}”</span>
+    </blockquote>
+  );
+}
+
 function CompletenessPanel({ data }: { data: MatterFeesData }) {
   const completeness = data.completeness;
   if (!completeness) return null;
@@ -212,10 +228,13 @@ function CompletenessPanel({ data }: { data: MatterFeesData }) {
         </ul>
       )}
       {completeness.criminal && (
-        <p className="mt-1 font-medium">
-          Criminal costs are governed by paragraph 49A and taxed under Schedule 5, whatever the court level. Part II is the
-          default assessment; a written and signed Part I agreement may replace it.
-        </p>
+        <div className="mt-1 font-medium">
+          <p>Criminal costs are governed by paragraph 49A and taxed under Schedule 5, whatever the court level.</p>
+          <StatuteQuote citation={PARAGRAPH_49A.citation} text={PARAGRAPH_49A.text} />
+          <p className="mt-1">
+            Part II is the default assessment; a written and signed Part I agreement may replace it.
+          </p>
+        </div>
       )}
     </div>
   );
@@ -1168,6 +1187,9 @@ export function MatterFeeDialog({
                             ? 'Section 45(1)(c) of the Advocates Act requires a written agreement signed by the client for criminal work. Record the document, its rates and the day each rate applies from.'
                             : 'Part I applies only under a written agreement signed by the client. Record the document, its rates and the day each rate applies from.'}
                         </p>
+                        {criminalMatter && (
+                          <StatuteQuote citation={SECTION_45_1_C.citation} text={SECTION_45_1_C.text} />
+                        )}
                       </div>
 
                       {(data.hourlyAgreements?.length ?? 0) === 0 ? (

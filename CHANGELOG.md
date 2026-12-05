@@ -6,6 +6,25 @@ lives in `CHANGES-GOOGLE-AUTH-AND-SETUP.md`.
 
 ---
 
+## 2026-12-05 — v6.45.1: verbatim criminal-cost provisions and source check
+
+- **Paragraph 49A transcribed verbatim.** The Fees dialog now quotes the
+  paragraph in full, with its amendment history, instead of paraphrasing it.
+  `src/lib/aro-statute.ts` is the single source of the wording.
+- **Section 45(1)(c) transcribed verbatim.** A criminal Part I agreement shows
+  the statutory requirement that the agreement be in writing and signed by the
+  client or an agent duly authorised in that behalf.
+- **Post-2022 position checked.** Kenya Law lists the 31 December 2022
+  consolidation (24th Annual Supplement, Legal Notice 221 of 2023) as the latest
+  version of the Order; no later amendment was published at the date checked.
+  The Advocates Act text is the 26 April 2024 version, and section 45(1)(c) is
+  unchanged by the 2024 miscellaneous amendments.
+- **Rule set source-checked.** The seeded rule set is now marked verified with
+  the consolidated source recorded. The inactive court-filing placeholder still
+  needs the current Judiciary fee schedule entered before it can be used.
+
+---
+
 ## 2026-12-05 — v6.45: universal fee profiles and Schedule 5 Part I / Part II
 
 - **Every matter opens with one fee profile.** `POST /api/matters`, the public

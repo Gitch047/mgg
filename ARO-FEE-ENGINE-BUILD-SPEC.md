@@ -58,7 +58,7 @@ Role decides what a person may do. Matter access decides which matter they may d
 - Every calculated line keeps the original `calculatedAmount`.
 - A human edit changes `amount`, sets `humanAdjusted`, and records who, when and why.
 - Rule sets are versioned and can be marked verified or unverified.
-- The seed rule set is deliberately **unverified** and starts with zero-amount rules. It is a safe working skeleton until the firm enters and verifies the current ARO tables from primary sources.
+- The seed rule set records its primary source and is now **verified** against the Kenya Law consolidated Order dated 31 December 2022, with paragraph 49A and section 45(1)(c) transcribed verbatim. The court-filing placeholder stays inactive until the current Judiciary fee schedule is entered; confirm current court fees separately before quoting them.
 - The estimate clearly says when no verified rule exists or no rule matched.
 
 ## 6. Human control

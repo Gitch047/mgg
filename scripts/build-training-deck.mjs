@@ -522,7 +522,7 @@ const slides = [
       "Managers are partners with a drive-wide view and may edit calculations. Owners and Admin can too. Outside brief invitees never edit fees.",
       "Common High Court, Subordinate Court, land, security, lease, company, debt and election figures were checked against the Kenya Law consolidated ARO version dated 31 December 2022.",
       "The ARO sets advocate remuneration and taxation rules; many figures are minimums or formulas, and current court fees are separate.",
-      "The rule set stays unverified until later changes and current court fees are checked; a working estimate is not a current-law quotation.",
+      "The rule set is marked verified after the 31 December 2022 source check; current court fees are separate and must still be confirmed before quoting them.",
       "This estimate never posts a final charge. Billing still proposes a draft and a Manager, Owner or Admin approves it."
     ],
     try: [
@@ -534,7 +534,7 @@ const slides = [
       "This calculator lives inside a matter, not on a public firm page. Start with the familiar Most used or Other schedules menu — High Court, Subordinate Court and land first, then security, leases, company, debt and special work. It fills the opening details and highlights the amount to enter.",
       "Role decides what a person may do; matter access decides which matter they may do it to. Managers are partners here, with a drive-wide view and permission to edit calculations. Below that, the responsible advocate or an explicit grant opens the matter. Outside brief invitees never get an editing right for fees.",
       "People may change any input and any calculated figure. When they do, we keep the original calculated amount, the new amount, the person, the time and the reason, and mark the line Human adjusted.",
-      "The external ARO site is an aid, not our source of truth. We do not copy its code, page text or curated tables. Our figures were checked on Kenya Law against the consolidated Order as at 31 December 2022; each version records its source, effective date, approver and last-checked date, and stays unverified until later changes and current court fees are checked."
+      "The external ARO site is an aid, not our source of truth. We do not copy its code, page text or curated tables. Our figures were checked on Kenya Law against the consolidated Order as at 31 December 2022; each version records its source, effective date, approver and last-checked date. The starter set is marked verified after that check; current court fees remain separate and must be confirmed before quoting them."
     ]
   },
   {

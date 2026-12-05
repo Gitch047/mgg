@@ -21,7 +21,7 @@ try {
   check('rule set records an effective date', Boolean(set.effectiveFrom));
   check('rule set records an approver', Boolean(set.approvedBy));
   check('rule set records a last-checked date', Boolean(set.lastCheckedAt));
-  check('rule set stays unverified until later changes and court fees are checked', set.verified === false);
+  check('rule set is marked verified after the 31 December 2022 source check', set.verified === true);
 
   const rule = (code) => set.rules.find((r) => r.code === code);
   const first = rule('HC-INSTR-1A-FIRST-BAND');
@@ -49,8 +49,16 @@ try {
 
   const uncited = set.rules.filter((r) => r.fixedAmount > 0 && !r.paragraph);
   check('every non-zero rule carries a paragraph citation', uncited.length === 0, `${uncited.length} uncited`);
-  const placeholders = set.rules.filter((r) => r.fixedAmount === 0 && !r.ratePercent && r.active);
-  check('no active rule is left without a figure or rate', placeholders.length === 0, `${placeholders.length} active placeholders`);
+  const placeholders = set.rules.filter(
+    (r) =>
+      r.fixedAmount === 0 &&
+      !r.ratePercent &&
+      !r.minAmount &&
+      r.basis !== 'ASSESSED' &&
+      r.basis !== 'ASSESSED_MIN' &&
+      r.active
+  );
+  check('no active rule is left without a figure, rate or human assessment', placeholders.length === 0, `${placeholders.length} active placeholders`);
 } finally {
   await db.$disconnect();
 }

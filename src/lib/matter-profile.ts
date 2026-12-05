@@ -287,7 +287,7 @@ export function profileCompleteness(
       if (!validAgreement) {
         missing.push(
           criminal
-            ? 'A written Schedule 5 Part I agreement signed by the client is required under section 45(1)(c) of the Advocates Act'
+            ? 'A written Schedule 5 Part I agreement signed by the client is required under section 45(1)(c) of the Advocates Act (Cap. 16)'
             : 'A written Schedule 5 Part I agreement signed by the client is required'
         );
       }

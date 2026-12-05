@@ -862,10 +862,11 @@ model MatterFeeProfile {
   @@index([ruleSetId])
 }
 
-// Version 6.45 — Schedule 5 Part I is an agreed hourly rate, and for criminal
-// work section 45(1)(c) of the Advocates Act requires a written agreement
-// signed by the client. One matter may have successive agreements, and each
-// agreement may carry several rates (one per timekeeper or role).
+// Version 6.45 — Schedule 5 Part I is an agreed hourly rate. For criminal work,
+// section 45(1)(c) of the Advocates Act makes the agreement valid and binding
+// only when it is "in writing and signed by the client or his agent duly
+// authorized in that behalf". One matter may have successive agreements, and
+// each agreement may carry several rates (one per timekeeper or role).
 model MatterHourlyAgreement {
   id                 String          @id @default(cuid())
   matterId           String

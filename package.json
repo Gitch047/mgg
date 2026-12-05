@@ -1,6 +1,6 @@
 {
   "name": "mgg-drive",
-  "version": "6.45.0",
+  "version": "6.45.1",
   "private": true,
   "engines": {
     "node": ">=20.9.0"
@@ -18,6 +18,7 @@
     "db:backfill-prep": "node scripts/backfill-prep-lead-days.mjs",
     "db:backfill-calendar-drafts": "tsx scripts/backfill-calendar-drafts.mts",
     "db:backfill-fee-profiles": "tsx scripts/backfill-matter-fee-profiles.mts",
+    "db:refresh-aro-source": "tsx scripts/refresh-aro-source.mts",
     "test:acceptance-schedule5": "node scripts/acceptance-schedule5.mjs",
     "db:seed": "tsx prisma/seed.ts",
     "db:generate": "prisma generate",

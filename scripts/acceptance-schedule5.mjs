@@ -21,6 +21,7 @@
 //   7. CRIM-001 regression (Schedule 5 / CRIMINAL / Milimani / Part II).
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { PrismaClient } from '@prisma/client';
 
 const databaseUrl = process.env.DATABASE_URL ?? '';
@@ -127,6 +128,8 @@ const seedBefore = seedCriminal?.feeProfile
       partIiWorksheet: seedCriminal.feeProfile.partIiWorksheet,
       electionInWriting: seedCriminal.feeProfile.electionInWriting,
       electionReference: seedCriminal.feeProfile.electionReference,
+      notes: seedCriminal.feeProfile.notes,
+      assumptions: seedCriminal.feeProfile.assumptions,
     }
   : null;
 
@@ -157,6 +160,31 @@ try {
     assert.equal(seedCriminal.feeProfile.transactionType, 'CRIMINAL');
     assert.equal(seedCriminal.feeProfile.billingBasis, 'SCHEDULE_5_PART_II');
     assert.equal(seedCriminal.feeProfile.courtName, 'Milimani Law Courts');
+  });
+
+  await check('seed: rule set records the source check and the criminal citations', async () => {
+    const fees = await api(`/api/matters/${seedCriminal.id}/fees`);
+    assert.equal(fees.status, 200);
+    assert.equal(fees.data.ruleSet?.verified, true, 'seeded rule set is still marked unverified');
+    assert.match(fees.data.ruleSet?.source ?? '', /31 December 2022/);
+    assert.match(seedCriminal.feeProfile.notes ?? '', /paragraph 49A/);
+    assert.match(seedCriminal.feeProfile.notes ?? '', /section 45\(1\)\(c\)/);
+  });
+
+  await check('statute: paragraph 49A and section 45(1)(c) are transcribed verbatim', async () => {
+    const text = await readFile(new URL('../src/lib/aro-statute.ts', import.meta.url), 'utf8');
+    assert.ok(
+      text.includes(
+        'Costs in criminal cases, whether in the High Court or subordinate courts, if not agreed or ordered, shall be taxed as between advocate and client under Schedule 5.'
+      ),
+      'paragraph 49A wording is missing or altered'
+    );
+    assert.ok(
+      text.includes(
+        'provided it is in writing and signed by the client or his agent duly authorized in that behalf.'
+      ),
+      'section 45(1)(c) wording is missing or altered'
+    );
   });
 
   // Matter API creates its profile in the same transaction.
@@ -677,6 +705,8 @@ try {
           partIiWorksheet: seedBefore.partIiWorksheet ? JSON.parse(seedBefore.partIiWorksheet) : null,
           electionInWriting: seedBefore.electionInWriting,
           electionReference: seedBefore.electionReference,
+          notes: seedBefore.notes,
+          assumptions: seedBefore.assumptions,
         },
       });
     } catch {

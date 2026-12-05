@@ -68,10 +68,15 @@ function aroRule(rule: AroRuleSeed) {
   };
 }
 
-// The figures below are read from the Law Society of Kenya copy of L.N. 35/2014,
-// pp. 279–299. Later amendments and current court fees still need checking, so
-// the rule set stays unverified and is never presented as a current-law quote.
-const ARO_SOURCE = 'Kenya Law consolidated Advocates (Remuneration) Order, Legal Notice 64 of 1962, version dated 31 December 2022 — https://new.kenyalaw.org/akn/ke/act/ln/1962/64/eng@2022-12-31 ; page references from the Law Society of Kenya copy of L.N. 35/2014, pp. 279–299 — https://lsk.or.ke/wp-content/uploads/2023/11/advocates-act-remuneration-amendment-order-2014.pdf';
+// The figures below are read from the Kenya Law consolidated Advocates
+// (Remuneration) Order, version dated 31 December 2022, and cross-checked
+// against the Law Society of Kenya copy of L.N. 35/2014, pp. 279–299. Kenya Law
+// lists the 2022 consolidation as the latest version and no later amendment to
+// the Order had been published at the last check. Paragraph 49A and section
+// 45(1)(c) of the Advocates Act are transcribed verbatim in src/lib/aro-statute.ts.
+// The court-filing placeholder stays inactive until the current Judiciary fee
+// schedule is entered.
+const ARO_SOURCE = 'Kenya Law consolidated Advocates (Remuneration) Order, Legal Notice 64 of 1962, version dated 31 December 2022 (revised by the 24th Annual Supplement, Legal Notice 221 of 2023) — https://new.kenyalaw.org/akn/ke/act/ln/1962/64/eng@2022-12-31 ; page references from the Law Society of Kenya copy of L.N. 35/2014, pp. 279–299 — https://lsk.or.ke/wp-content/uploads/2023/11/advocates-act-remuneration-amendment-order-2014.pdf';
 
 async function main() {
   console.log('Seeding MGG Drive...');
@@ -655,19 +660,22 @@ async function main() {
   });
 
   // ARO guidance. Figures were checked against the Kenya Law consolidated ARO
-  // version dated 31 December 2022. The set stays unverified because changes
-  // after that date and the current court-fee schedule still need checking.
+  // version dated 31 December 2022, which Kenya Law lists as the latest version,
+  // and no later amendment was published at the last check. Paragraph 49A and
+  // section 45(1)(c) are transcribed verbatim in src/lib/aro-statute.ts. Only
+  // the current court-fee schedule remains outside this rule set; the FILING
+  // rule stays inactive until it is entered.
   const starterRuleSet = await prisma.aroRuleSet.create({
     data: {
       name: 'MGG starter scale',
-      version: '2026-11-30-kenya-law-checked-bands',
+      version: '2026-12-05-kenya-law-source-checked',
       source: ARO_SOURCE,
       effectiveFrom: new Date('2014-06-27T00:00:00.000Z'),
-      verified: false,
+      verified: true,
       active: true,
-      approvedBy: 'System seed',
+      approvedBy: 'System seed (Kenya Law source check)',
       approvedAt: new Date(),
-      notes: 'Common land, security, lease, company, debt, High Court and Subordinate Court lower and higher scale figures checked on Kenya Law, consolidated version dated 31 December 2022. Confirm later amendments and current court fees before quoting. Unautomated items stay out of this set.',
+      notes: 'Figures transcribed from the Kenya Law consolidated Advocates (Remuneration) Order, version dated 31 December 2022, and cross-checked against the LSK copy of L.N. 35/2014, pp. 279–299. Kenya Law lists the 2022 consolidation as the latest version; no later amendment was published at the last check. Paragraph 49A and section 45(1)(c) of the Advocates Act are transcribed verbatim in the fee screens. Confirm current court fees separately; the court-filing placeholder stays inactive until entered.',
       lastCheckedAt: new Date(),
       rules: {
         create: [
@@ -782,7 +790,7 @@ async function main() {
         courtName: 'Milimani Law Courts',
         basis: 'FIXED',
         billingBasis: 'SCHEDULE_5_PART_II',
-        notes: 'Criminal costs are governed by paragraph 49A and taxed under Schedule 5. Part II is the default alternative assessment; a written and signed Part I hourly agreement may replace it.',
+        notes: 'Criminal costs are governed by paragraph 49A of the Advocates (Remuneration) Order: "Costs in criminal cases, whether in the High Court or subordinate courts, if not agreed or ordered, shall be taxed as between advocate and client under Schedule 5." Part II is the default alternative assessment; Part I is available only under a written agreement signed by the client, as required for criminal work by section 45(1)(c) of the Advocates Act.',
         createdBy: 'System seed',
         createdById: _gicharuK.id,
       },
@@ -856,7 +864,7 @@ async function main() {
 - Documents: ${docs.length} (client statements, affidavits, pleadings, rulings, judgments and decrees across all five matters; 2 confidential — the criminal client statement and the election witness note; ${docs.filter((d) => d.folderId).length} filed in folders, ${docs.filter((d) => !d.folderId).length} at matter root, 1 PDF)
 - Guest shares: 2 (Correspondence folder + Riverbend client statement, both granted by David Karanja)
 - Calendar events: 3 (one folder, one document, one client)
-- ARO: common figures checked on Kenya Law (version dated 31 December 2022), with L.N. 35/2014 page references; later changes and court fees still need checking
+- ARO: figures checked on Kenya Law (version dated 31 December 2022, the latest listed), with L.N. 35/2014 page references; paragraph 49A and section 45(1)(c) transcribed verbatim; current court fees still need entering separately
 - Audit entries: ${auditRows.length}`);
 }
 

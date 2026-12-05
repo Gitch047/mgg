@@ -71,7 +71,7 @@ Scope: matter fee profiles, criminal ARO Schedule 5 Part II, Schedule 5 Part I h
 | `npx tsc --noEmit` | Pass |
 | `npm run lint` | Pass |
 | `npm run build` | Pass (standalone output copied) |
-| `node scripts/acceptance-schedule5.mjs` | **ALL CHECKS PASSED** on a freshly seeded throwaway DB |
+| `node scripts/acceptance-schedule5.mjs` | **ALL CHECKS PASSED** on a freshly seeded throwaway DB, twice in a row |
 
 The acceptance suite exercises the real HTTP routes and covers:
 
@@ -112,7 +112,21 @@ $env:BASE_URL='http://localhost:3100'
 node scripts/acceptance-schedule5.mjs
 ```
 
-The script refuses to run when `DATABASE_URL` points at `db/custom.db`.
+The script refuses to run when `DATABASE_URL` points at `db/custom.db`. The
+suite now also checks the two transcribed provisions and the rule-set source
+metadata. It was run twice against the same freshly seeded database and passed
+both times, so its restore step is repeatable.
+
+To refresh only a rule set's source metadata after a re-check (no rules,
+profiles, charges, invoices or time entries are touched):
+
+```powershell
+npm run db:refresh-aro-source -- --dry-run
+npm run db:refresh-aro-source
+```
+
+The refresh refuses to mark an empty rule set verified, so a legacy skeleton
+with the same name cannot inherit the source check.
 
 ## 3. Backfill report on the working database
 
@@ -154,15 +168,49 @@ working database. To correct the demo data, either reseed a disposable copy, or
 open Fees / Estimate on `CRIM-001` and save it with `CRIMINAL` + Schedule 5 +
 Part II. Do not run `npm run db:seed` against a database holding real work.
 
-## 5. Legal review still outstanding
+## 5. Statutory text and source check
 
-- The full paragraph 49A and section 45(1)(c) wording still needs a reliable
-  transcription before it is quoted verbatim in UI copy.
-- Court fees and any changes after the consolidated 31 December 2022 Order still
-  need checking; the seed marks the rule set as unverified for that reason.
-- Kenya Law's consolidated HTML could not be fetched because of the AWS WAF
-  challenge; the figures used are transcribed from LSK L.N. 35/2014 pp. 279–299
-  and cross-checked against the consolidated version.
+The earlier caveat about the two criminal provisions has been closed. Both are
+transcribed verbatim in `src/lib/aro-statute.ts` and quoted in the Fees dialog.
+
+**Paragraph 49A — Costs in criminal cases** (Advocates (Remuneration) Order,
+Legal Notice 64 of 1962; amendment history L.N. 73/1983, s. 5; L.N. 35/2014,
+s. 3):
+
+> Costs in criminal cases, whether in the High Court or subordinate courts, if
+> not agreed or ordered, shall be taxed as between advocate and client under
+> Schedule 5.
+
+**Section 45(1)(c)** (Advocates Act, Cap. 16):
+
+> (1) Subject to section 46 and whether or not an order is in force under section
+> 44, an advocate and his client may—
+>
+> (c) before, after or in the course of any proceedings in a criminal court or a
+> court martial, make an agreement fixing the amount of the advocate's fee for
+> the conduct thereof, and such agreement shall be valid and binding on the
+> parties provided it is in writing and signed by the client or his agent duly
+> authorized in that behalf.
+
+**Sources and version check**
+
+- The Order text is from the Kenya Law consolidated version dated 31 December
+  2022, revised by the 24th Annual Supplement (Legal Notice 221 of 2023).
+  Kenya Law lists that as the latest version, and no later amendment to the Order
+  had been published at the date checked (5 December 2026).
+- The Act text is the Kenya Law version dated 26 April 2024, which incorporates
+  the Statute Law (Miscellaneous Amendments) Act, 2024. Section 45(1)(c) is
+  unchanged.
+- The seeded ARO figures were cross-checked against the same consolidated text
+  and against the LSK copy of L.N. 35/2014, pp. 279–299, so the starter rule set
+  is now recorded as verified with its source.
+- The one remaining administrative item is the current Judiciary court-fee
+  schedule: the `FILING` rule is deliberately inactive with no amount until that
+  schedule is entered. This does not affect the ARO scale figures.
+- On the working `db/custom.db`, `npm run db:refresh-aro-source` updated only the
+  rule set's version label, source, verification flag, approver and check dates.
+  Row counts before and after were identical: 5 matters, 5 profiles, 1 cost line,
+  5 draft charges, 0 invoices, 0 expenses, 0 time entries, 44 rules, 1 rule set.
 
 ## 6. Rollback
 

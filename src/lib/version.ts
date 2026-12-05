@@ -4,4 +4,4 @@
 // drifting apart release by release. Every version marker in the UI imports
 // APP_VERSION from this file; bump it together with package.json (and the
 // lockfile) on every release.
-export const APP_VERSION = '6.44.0';
+export const APP_VERSION = '6.45.1';
